@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-18 — README current, website shown, Pages live, RuView tab deleted
+
+- GitHub Pages site is live at https://garebear99.github.io/A-real-time-spatial-signal-intelligence-engine/ and is now linked at the top of the README and set as the repository website.
+- README rewritten to current truth: live launcher first, v10 canonical offline engine (not legacy), RG Fusion and Canonical v1 labelled online-tile prototypes, 22/22 tests, honest sensing boundaries (a browser cannot scan Wi-Fi or capture CSI; real CSI needs ESP32-class hardware).
+- RuView tab/panel deleted from the v10 UI and root launcher at Gary's order (8f55be5); only the original sensing adapter library and its tests remain.
+
 ## 2026-12-18 — v10 canonical front door + RuView-style sensing bridge
 
 - Root `index.html` launcher (dark grid-card presentation) makes the v10 offline engine the canonical front door; RG Fusion and Canonical v1 labelled as online-tile prototypes. Shared house-ad footer wired (`shared-ads.js`, `ad_config.json`, `google_enabled: false`, surface `spatial-engine`, AdSense forbidden on this surface) — house links only, no ad network loaded; v10 itself stays zero-network by default.
