@@ -770,10 +770,15 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <option value="geolocation">Device GPS</option>
 <option value="gpx">GPX file</option>
 <option value="nmea">NMEA file</option>
+<option value="ruview">RuView nodes (real WiFi CSI/RSSI triangulation)</option>
 </select>
 </label>
 <label>GPX file <input id="gpxFile" type="file" accept=".gpx,.xml"></label>
 <label>NMEA file <input id="nmeaFile" type="file" accept=".nmea,.txt"></label>
+<label>RuView WebSocket address <input id="ruviewWs" type="text" placeholder="ws://192.168.1.50:8765"></label>
+<button type="button" id="ruviewConnect">Connect RuView nodes</button>
+<label>RuView events file (JSON) <input id="ruviewFile" type="file" accept=".json,.ndjson,.txt"></label>
+<div id="ruviewStatus"></div>
 
 <label>Map picture
 <select id="tileMode">
@@ -2696,6 +2701,89 @@ const WorldmapTriangulation = {
 
 if (typeof window !== 'undefined') window.WorldmapTriangulation = WorldmapTriangulation;
 
+</script>
+<script>
+/* RuView real triangulation input (NCO: Vision Rune binding + SPSC ring).
+ * Spec source: ARC ruview_adapter.js event vocabulary (presence, vitals,
+ * motion, pose, fingerprint, environment) + RuView ESP32 CSI nodes.
+ * A browser cannot scan WiFi CSI itself: real nodes (ESP32) or a RuView
+ * server must supply events over WebSocket or a JSON file. Each node
+ * observation {node_id, rssi, device?} is a triangulation anchor reading:
+ * it enters the SPSC ring via produceSignal() and the estimator
+ * multilaterates once >=3 anchored sensors (placed on the map / loaded
+ * from a sensors file, ids matching node_id) report. Presence/vitals/
+ * motion/fingerprint events update status only -- never a fake position.
+ * simulated:true events stay labelled SIMULATED; real events clear it. */
+const WorldmapRuView = (() => {
+  let socket = null;
+  const state = { accepted: 0, rejected: 0, observations: 0, real: 0, simulated: 0, last: null };
+  const num = (v) => { const n = typeof v === 'string' ? Number(v) : v; return typeof n === 'number' && Number.isFinite(n) ? n : undefined; };
+  const str = (v) => typeof v === 'string' && v.trim() ? v.trim().slice(0, 80) : undefined;
+  function status(text) {
+    const el = typeof document !== 'undefined' && document.getElementById('ruviewStatus');
+    if (el) el.textContent = text;
+    if (typeof gpsStatus === 'function') gpsStatus(text);
+  }
+  function badge(simulated) {
+    const el = typeof document !== 'undefined' && document.getElementById('simBadge');
+    if (el) { el.className = 'on'; el.textContent = simulated ? 'SIMULATED' : 'REAL'; }
+  }
+  function ingestEvent(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { state.rejected++; return { ok: false, error: 'event must be an object' }; }
+    const simulated = raw.simulated === true || raw.source === 'simulated';
+    const nodeId = str(raw.node_id || raw.nodeId || raw.node || raw.sensorId || raw.sensor_id);
+    const rssi = num(raw.rssi !== undefined ? raw.rssi : raw.signal_dbm);
+    const lat = num(raw.lat !== undefined ? raw.lat : raw.latitude);
+    const lon = num(raw.lon !== undefined ? raw.lon : (raw.lng !== undefined ? raw.lng : raw.longitude));
+    const device = str(raw.device || raw.person || raw.target) || 'ruview-person';
+    const time = num(raw.timestamp || raw.ts || raw.time) || Date.now();
+    let kind = 'status';
+    if (nodeId && rssi !== undefined) {
+      if (rssi < -120 || rssi > 0) { state.rejected++; return { ok: false, error: 'rssi out of range -120..0 dBm' }; }
+      produceSignal({ device, sensorId: nodeId, rssi, time, simulated, source: simulated ? 'ruview-simulated' : 'ruview' });
+      state.observations++; kind = 'observation';
+    } else if (lat !== undefined && lon !== undefined) {
+      if (lat < -90 || lat > 90 || lon < -180 || lon > 180) { state.rejected++; return { ok: false, error: 'lat/lon out of range' }; }
+      produceSignal({ device, lat, lon, time, simulated, source: simulated ? 'ruview-simulated' : 'ruview' });
+      kind = 'fix';
+    }
+    state.accepted++; if (simulated) state.simulated++; else state.real++;
+    state.last = { type: str(raw.type || raw.kind) || kind, nodeId: nodeId || null, simulated, time };
+    badge(simulated);
+    const anchored = (typeof WorldmapSensors !== 'undefined' && WorldmapSensors.SensorStore)
+      ? WorldmapSensors.SensorStore.list().length : 0;
+    status('RuView ' + (simulated ? 'SIMULATED' : 'REAL') + ' ' + state.last.type +
+      (nodeId ? ' from ' + nodeId : '') + ' — ' + state.observations +
+      ' node readings, ' + anchored + ' anchored sensors (need >=3 to triangulate).');
+    return { ok: true, kind, simulated };
+  }
+  function ingestText(text) {
+    let list;
+    try { list = JSON.parse(text); }
+    catch (e) {
+      list = String(text).split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch (_) { return null; } });
+    }
+    if (list && !Array.isArray(list) && Array.isArray(list.events)) list = list.events;
+    if (list && !Array.isArray(list)) list = [list];
+    if (!Array.isArray(list)) return { accepted: 0, rejected: 1 };
+    let accepted = 0, rejected = 0;
+    list.forEach((raw) => { const r = ingestEvent(raw); if (r.ok) accepted++; else rejected++; });
+    return { accepted, rejected };
+  }
+  function connect(url) {
+    if (!/^wss?:\/\//.test(String(url || ''))) throw new Error('RuView address must start with ws:// or wss://');
+    disconnect();
+    socket = new WebSocket(url);
+    socket.onmessage = (msg) => ingestText(typeof msg.data === 'string' ? msg.data : String(msg.data));
+    socket.onopen = () => status('RuView connected: ' + url + ' — waiting for node events (real).');
+    socket.onerror = () => status('RuView connection error: ' + url);
+    socket.onclose = () => status('RuView disconnected.');
+    return socket;
+  }
+  function disconnect() { if (socket) { try { socket.close(); } catch (e) {} socket = null; } }
+  return { ingestEvent, ingestText, connect, disconnect, state, get connected() { return !!socket; } };
+})();
+if (typeof window !== 'undefined') window.WorldmapRuView = WorldmapRuView;
 </script>
 <script>
 /* Built-in offline world map data: Natural Earth (public domain)
@@ -5291,7 +5379,7 @@ function sanitizeWorldmapSettings(raw) {
   if (typeof raw.tilePath === 'string') out.tilePath = raw.tilePath.trim();
   if (typeof raw.tileUrlTemplate === 'string') out.tileUrlTemplate = raw.tileUrlTemplate.trim();
   if (typeof raw.mbtilesPath === 'string') out.mbtilesPath = raw.mbtilesPath.trim();
-  if (['none', 'simulator', 'geolocation', 'gpx', 'nmea'].indexOf(raw.gpsSource) !== -1) out.gpsSource = raw.gpsSource;
+  if (['none', 'simulator', 'geolocation', 'gpx', 'nmea', 'ruview'].indexOf(raw.gpsSource) !== -1) out.gpsSource = raw.gpsSource;
   if (Array.isArray(raw.simulatorDevices)) {
     const names = raw.simulatorDevices.filter((d) => typeof d === 'string' && d.trim()).slice(0, 20);
     if (names.length) out.simulatorDevices = names;
@@ -5400,7 +5488,7 @@ function gpsStatus(text) {
 
 function setSimBadge(on) {
   const el = document.getElementById('simBadge');
-  if (el) el.className = on ? 'on' : '';
+  if (el) { el.className = on ? 'on' : ''; el.textContent = 'SIMULATED'; }
 }
 
 /* Engine globals the triangulation handler reads: which
@@ -5431,6 +5519,7 @@ function applyWorldmapSettings(settings) {
   applyEngineSettings(settings);
   stopSim();
   WorldmapGPS.stopGeolocation();
+  if (settings.gpsSource !== 'ruview' && typeof WorldmapRuView !== 'undefined') WorldmapRuView.disconnect();
   devices = (settings.simulatorDevices || ['phone1']).slice(0,1);
   simulatorIntervalMs = settings.simulatorIntervalMs || 600;
   if (settings.gpsSource === 'simulator') {
@@ -5442,6 +5531,8 @@ function applyWorldmapSettings(settings) {
       (err) => gpsStatus('GPS unavailable: ' + err)
     );
     if (ok) gpsStatus('Device GPS: waiting for a fix…');
+  } else if (settings.gpsSource === 'ruview') {
+    gpsStatus('RuView real triangulation: connect your ESP32/RuView server below, or load a RuView events file. Place >=3 sensors on the map with ids matching node_id first.');
   } else if (settings.gpsSource === 'gpx' || settings.gpsSource === 'nmea') {
     gpsStatus('Pick a .' + settings.gpsSource + ' file below to plot it.');
   } else {
@@ -5742,6 +5833,23 @@ document.getElementById('sensorFile').addEventListener('change', (e) => {
     if (typeof renderSensors === 'function') renderSensors();
     gpsStatus(n ? ('Sensors loaded: ' + n + '.') : 'Sensors file had no sensors in it.');
   });
+});
+
+document.getElementById('ruviewConnect').addEventListener('click', () => {
+  const url = document.getElementById('ruviewWs').value.trim();
+  try {
+    WorldmapSettings.set({ gpsSource: 'ruview' });
+    document.getElementById('gpsSource').value = 'ruview';
+    WorldmapRuView.connect(url);
+  } catch (err) { gpsStatus('RuView failed: ' + (err && err.message ? err.message : err)); }
+});
+document.getElementById('ruviewFile').addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  file.text().then((text) => {
+    const r = WorldmapRuView.ingestText(text);
+    gpsStatus('RuView file: ' + r.accepted + ' events accepted, ' + r.rejected + ' rejected.');
+  }, (err) => gpsStatus('RuView file failed: ' + (err && err.message ? err.message : err)));
 });
 
 /* Test/debug hook (also how the Lucid segment reads state back):
