@@ -28,6 +28,7 @@
 let map, heat, markers = [], showPath = true;
 let tileLayer = null;
 let roomLayers = [];
+let pathLayers = [];
 let continuumLayers = [];
 
 /** A tile that draws the lat/lon graticule on canvas — the
@@ -39,7 +40,7 @@ const GridTileLayer = L.GridLayer.extend({
     tile.width = 256;
     tile.height = 256;
     const ctx = tile.getContext('2d');
-    ctx.fillStyle = '#050505';
+    ctx.fillStyle = '#071007';
     ctx.fillRect(0, 0, 256, 256);
     const bounds = this._tileCoordsToBounds(coords);
     const west = bounds.getWest();
@@ -47,20 +48,28 @@ const GridTileLayer = L.GridLayer.extend({
     const north = bounds.getNorth();
     const south = bounds.getSouth();
     const zoom = coords.z;
-    const step = zoom >= 15 ? 0.01 : zoom >= 12 ? 0.1 : 1;
+    // ~8-11 lines per tile at every zoom. The old step (0.01 deg
+    // at zoom 15, where a tile spans ~0.011 deg) drew about one
+    // faint line per tile, so the offline grid looked empty/dead.
+    const step = zoom >= 18 ? 0.0001 : zoom >= 17 ? 0.0002
+      : zoom >= 16 ? 0.0005 : zoom >= 15 ? 0.001 : zoom >= 14 ? 0.002
+      : zoom >= 13 ? 0.005 : zoom >= 12 ? 0.01 : zoom >= 11 ? 0.02
+      : zoom >= 10 ? 0.05 : 0.1;
+    const decimals = step < 0.001 ? 4 : step < 0.01 ? 3 : 2;
     const lonToX = (lon) => ((lon - west) / (east - west)) * 256;
     const latToY = (lat) => ((north - lat) / (north - south)) * 256;
-    ctx.strokeStyle = 'rgba(0, 255, 0, 0.18)';
+    ctx.strokeStyle = 'rgba(0, 255, 0, 0.35)';
     ctx.lineWidth = 1;
-    ctx.fillStyle = 'rgba(0, 255, 0, 0.55)';
+    ctx.fillStyle = 'rgba(0, 255, 0, 0.85)';
     ctx.font = '10px monospace';
-    for (let lon = Math.ceil(west / step) * step; lon <= east; lon += step) {
+    let lonIndex = 0;
+    for (let lon = Math.ceil(west / step) * step; lon <= east; lon += step, lonIndex++) {
       const x = lonToX(lon);
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, 256);
       ctx.stroke();
-      ctx.fillText(lon.toFixed(2), x + 2, 12);
+      if (Math.round(lon / step) % 5 === 0) ctx.fillText(lon.toFixed(decimals), x + 2, 12);
     }
     for (let lat = Math.ceil(south / step) * step; lat <= north; lat += step) {
       const y = latToY(lat);
@@ -68,7 +77,7 @@ const GridTileLayer = L.GridLayer.extend({
       ctx.moveTo(0, y);
       ctx.lineTo(256, y);
       ctx.stroke();
-      ctx.fillText(lat.toFixed(2), 2, y - 2);
+      ctx.fillText(lat.toFixed(decimals), 2, y - 2);
     }
     return tile;
   },
@@ -128,7 +137,10 @@ function initMap(settings) {
   heat = L.heatLayer([], { radius: 25 }).addTo(map);
 }
 
-function togglePath() { showPath = !showPath; }
+function togglePath() {
+  showPath = !showPath;
+  if (typeof graph !== 'undefined' && graph && map) updateMap();
+}
 
 /** Draw the loaded floor-plan rooms as polygons with their
  *  names. No rooms loaded -> nothing drawn. Safe without L. */
@@ -284,6 +296,8 @@ function renderContinuumOnMap() {
 function updateMap() {
   markers.forEach(m => map.removeLayer(m));
   markers = [];
+  pathLayers.forEach(p => map.removeLayer(p));
+  pathLayers = [];
   const heatPts = [];
 
   renderRoomsOnMap();
@@ -298,7 +312,7 @@ function updateMap() {
 
     if (showPath && d.path.length > 1) {
       const pts = d.path.map(p => [p.lat, p.lon]);
-      L.polyline(pts, { color: "cyan" }).addTo(map);
+      pathLayers.push(L.polyline(pts, { color: "cyan" }).addTo(map));
     }
 
     heatPts.push([loc.lat, loc.lon, 0.8]);

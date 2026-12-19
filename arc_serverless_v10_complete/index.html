@@ -12,7 +12,7 @@
 <style>
 html,body,#map{height:100%;margin:0;background:#000}
 #ui{
-position:absolute;top:10px;left:10px;background:#111;color:#0f0;
+position:absolute;top:10px;left:52px;background:#111;color:#0f0;
 padding:10px;font-family:monospace;z-index:999;width:250px;
 max-height:calc(100% - 20px);overflow-y:auto;
 }
@@ -32,8 +32,9 @@ details summary{cursor:pointer;font-size:11px}
 
 <div id="ui">
 <b>ARC v10 Offline Worldmap</b> <span id="simBadge">SIMULATED</span><br>
-<button onclick="startSim()">Start demo signals</button>
-<button onclick="stopSim()">Stop</button>
+<div style="font-size:11px;margin-top:4px">Demo devices are SIMULATED and on by default so the map is alive offline. A browser cannot scan Wi-Fi — real fixes need Device GPS, a GPX/NMEA file, or a signal-scan file.</div>
+<button onclick="startDemoSignals()">Start demo signals (simulated)</button>
+<button onclick="stopDemoSignals()">Stop demo signals</button>
 <button onclick="toggleSensors()">Show sensors</button>
 <button onclick="togglePath()">Show paths</button>
 <button onclick="togglePlaceSensor()">Add a sensor (click the map)</button>
@@ -147,8 +148,8 @@ details summary{cursor:pointer;font-size:11px}
 <script>
 /* Boot: settings first (localStorage standalone, or the parent
  * pushes its own over postMessage once embedded), then map + RF.
- * Defaults work with zero configuration: grid map, no GPS
- * source, demo signals off. */
+ * Defaults work with zero configuration: offline grid map and
+ * SIMULATED demo devices moving (labelled in the panel). */
 const bootSettings = WorldmapSettings.load();
 initMap(bootSettings);
 initRF();
@@ -157,12 +158,27 @@ try { WorldmapSensors.SensorStore.load(); } catch (e) { /* start empty */ }
 try { WorldmapRF.setRFSensors(WorldmapSensors.SensorStore.list()); } catch (e) { /* no sensors yet */ }
 syncWorldmapSettingsUI(bootSettings);
 renderContinuumPanel();
+/* Actually start the configured source. Without this call the
+ * page booted to an empty graticule: applyEngineSettings only
+ * sets estimator globals, it never starts the simulator/GPS. */
+applyWorldmapSettings(bootSettings);
 
 let placeSensorMode = false;
 
 function gpsStatus(text) {
   const el = document.getElementById('gpsStatus');
   if (el) el.textContent = text;
+}
+
+/* Demo buttons go through settings so the badge, the source
+ * dropdown and the persisted choice always agree. */
+function startDemoSignals() {
+  WorldmapSettings.set({ gpsSource: 'simulator' });
+  syncWorldmapSettingsUI(WorldmapSettings.get());
+}
+function stopDemoSignals() {
+  WorldmapSettings.set({ gpsSource: 'none' });
+  syncWorldmapSettingsUI(WorldmapSettings.get());
 }
 
 function setSimBadge(on) {

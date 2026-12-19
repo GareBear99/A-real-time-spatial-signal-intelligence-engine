@@ -81,7 +81,7 @@
   "id": "offline-worldmap",
   "name": "Offline Worldmap",
   "offline": {
-    "defaultGpsSource": "none",
+    "defaultGpsSource": "simulator",
     "defaultTileMode": "grid",
     "gpsSources": [
       "none",
@@ -90,7 +90,7 @@
       "gpx",
       "nmea"
     ],
-    "note": "Default mode needs zero network: grid tiles are drawn locally, GPS defaults to none, the simulator is opt-in. Local tiles are a {z}/{x}/{y}.png directory the user points at.",
+    "note": "Default mode needs zero network: grid tiles are drawn locally and SIMULATED demo devices run by default (labelled SIMULATED; a browser cannot scan Wi-Fi). Real fixes need Device GPS, GPX/NMEA, or a scan file. Local tiles are a {z}/{x}/{y}.png directory the user points at.",
     "tileModes": [
       "grid",
       "local",
@@ -146,7 +146,7 @@
       "type": "string"
     },
     {
-      "default": "none",
+      "default": "simulator",
       "key": "gpsSource",
       "label": "GPS source",
       "options": [
@@ -218,7 +218,7 @@
     "leafletHeat": "0.2.0",
     "note": "Vendored Leaflet 1.9.4 (BSD-2-Clause), leaflet-heat 0.2.0, sql.js 1.13.0 (MIT). No runtime network by default."
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "ruviewBridge": {
     "module": "arc/ruview_adapter.js",
     "upstream": "RuView / WiFi DensePose by rUv (ruvnet), MIT, Copyright (c) 2024 rUv, https://github.com/ruvnet/RuView",

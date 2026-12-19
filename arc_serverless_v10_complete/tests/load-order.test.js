@@ -86,4 +86,18 @@ test('index.html keeps the offline install shape', () => {
   assert.ok(!manifest.files.includes('arc/webgl_rf.js'), 'manifest has no dead webgl_rf.js entry');
   for (const f of manifest.files) assert.ok(fs.existsSync(path.join(__dirname, '..', f)), 'manifest file exists: ' + f);
   assert.ok(fs.existsSync(path.join(__dirname, '..', 'vendor', 'leaflet.js')), 'vendored leaflet present');
+  // Alive-by-default, honestly labelled (Gary, 2026-12-18):
+  // simulated demo on, offline grid, boot actually starts the
+  // source, and no external src/href anywhere in the page.
+  const ctx = loadAll();
+  const d = vm.runInContext('JSON.stringify(WorldmapSettings.load())', ctx);
+  const defaults = JSON.parse(d);
+  assert.equal(defaults.gpsSource, 'simulator', 'demo devices on by default');
+  assert.equal(defaults.tileMode, 'grid', 'offline grid by default');
+  assert.ok(html.includes('applyWorldmapSettings(bootSettings)'), 'boot starts the configured source');
+  assert.ok(html.includes('SIMULATED'), 'simulated is labelled');
+  assert.ok(html.includes('cannot scan Wi-Fi'), 'browser Wi-Fi limit stated');
+  assert.ok(!/(?:src|href)="https?:\/\//i.test(html), 'no external src/href (vendored only)');
+  const manifest2 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+  assert.equal(manifest2.offline.defaultGpsSource, 'simulator', 'manifest default matches settings');
 });

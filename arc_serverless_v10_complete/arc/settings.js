@@ -41,9 +41,12 @@
  *
  * GPS sources:
  *   'none' | 'simulator' | 'geolocation' | 'gpx' | 'nmea'
- * The simulator is demo mode and defaults OFF in the plugin
- * (the original page only started it on a button press; the
- * plugin keeps that opt-in shape).
+ * The simulator is demo mode and defaults ON so the web
+ * surface is alive on first load (Gary, 2026-12-18) — always
+ * labelled SIMULATED in the page. It is not real sensing: a
+ * browser cannot scan Wi-Fi. Picking another source (or
+ * 'none') in the controls replaces it and persists; an
+ * embedded parent (Lucid) still overrides via postMessage.
  */
 
 const WORLDMAP_SETTINGS_KEY = 'arc-worldmap-settings';
@@ -56,7 +59,7 @@ const WORLDMAP_DEFAULT_SETTINGS = {
   tilePath: '',
   tileUrlTemplate: '',
   mbtilesPath: '',
-  gpsSource: 'none',
+  gpsSource: 'simulator',
   simulatorDevices: ['phone1', 'phone2'],
   simulatorIntervalMs: 600,
   showPaths: true,

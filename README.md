@@ -13,7 +13,7 @@ Browser-first **spatial signal intelligence**, **RF mapping**, **Wi-Fi analysis*
 1. **Live launcher:** https://garebear99.github.io/A-real-time-spatial-signal-intelligence-engine/ — dark grid-card front door linking every build, labelled honestly.
 2. **Canonical engine — ARC v10 Offline Worldmap:** [`arc_serverless_v10_complete/`](arc_serverless_v10_complete/) — live at https://garebear99.github.io/A-real-time-spatial-signal-intelligence-engine/arc_serverless_v10_complete/ — the strongest real engine here, not legacy: zero network by default (vendored Leaflet, locally drawn grid, optional local tiles / `.mbtiles`), log-distance path loss, **least-squares multilateration** + weighted + ARC-Core weighted-RSSI centroid estimators, Kalman + particle filtering, kNN fingerprint radio map, GeoJSON room inference, continuum structures/geofences/heat, Accuracy Lab, evidence export.
 3. **RG Fusion prototype (v8.9):** [`ARC_Spatial_Intelligence_RG_Fusion_v8_9/`](ARC_Spatial_Intelligence_RG_Fusion_v8_9/) — ops-dressed shell; its backend is simulated in-browser and its map fetches online tiles.
-4. **Canonical v1 shell:** [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/) — original light shell over online OpenStreetMap tiles; kept for reference, superseded by v10.
+4. **Canonical v1 shell:** [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/) — original light shell over a locally drawn offline graticule (GPS fallback map, SIMULATED demo on load); kept for reference, superseded by v10.
 5. **Root architecture docs:** [`docs/`](docs/)
 
 ### Quick start

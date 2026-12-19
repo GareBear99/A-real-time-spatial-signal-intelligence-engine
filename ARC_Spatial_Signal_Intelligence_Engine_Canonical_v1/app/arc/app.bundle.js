@@ -51,7 +51,34 @@ function createMapEngine(){
   function pathFromPoly(poly){ return poly.map((p,i)=>{ const q=project(p[0],p[1]); return `${i?'L':'M'} ${q.x.toFixed(2)} ${q.y.toFixed(2)}`; }).join(' ')+' Z'; }
   function clear(g){ while(g.firstChild) g.removeChild(g.firstChild); }
   function emit(type){ listeners[type].forEach(fn=>{ try{ fn(); }catch(e){ console.error(e); } }); }
-  function tileUrl(z,x,y){ return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`; }
+  // Offline GPS fallback: tiles are drawn locally as a lat/lon
+  // graticule. The old build fetched OpenStreetMap tiles and hid
+  // each failed tile, so offline the "fallback map" was a blank
+  // gradient. No network is used now, at any zoom.
+  function drawGridTile(zi,tx,ty){
+    const canvas=document.createElement('canvas');
+    canvas.width=TILE; canvas.height=TILE;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#071118'; ctx.fillRect(0,0,TILE,TILE);
+    const nw=unmercator(tx*TILE,ty*TILE,zi), se=unmercator((tx+1)*TILE,(ty+1)*TILE,zi);
+    const step=zi>=18?0.0001:zi>=17?0.0002:zi>=16?0.0005:zi>=15?0.001:zi>=14?0.002:zi>=13?0.005:zi>=12?0.01:0.05;
+    const decimals=step<0.001?4:step<0.01?3:2;
+    ctx.strokeStyle='rgba(103,246,255,0.35)'; ctx.lineWidth=1;
+    ctx.fillStyle='rgba(160,230,255,0.85)'; ctx.font='10px monospace';
+    let i=0;
+    for(let lon=Math.ceil(nw.lng/step)*step; lon<=se.lng; lon+=step, i++){
+      const x=(lon-nw.lng)/((se.lng-nw.lng)||1)*TILE;
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,TILE); ctx.stroke();
+      if(Math.round(lon/step)%5===0) ctx.fillText(lon.toFixed(decimals),x+2,12);
+    }
+    for(let lat=Math.ceil(se.lat/step)*step; lat<=nw.lat; lat+=step){
+      const y=(nw.lat-lat)/((nw.lat-se.lat)||1)*TILE;
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(TILE,y); ctx.stroke();
+      ctx.fillText(lat.toFixed(decimals),2,y-2);
+    }
+    tileState.loaded++;
+    return canvas;
+  }
   function drawTiles(){
     tileRoot.innerHTML='';
     const {w,h}=size();
@@ -68,19 +95,14 @@ function createMapEngine(){
       for(let ty=minTileY; ty<=maxTileY; ty++){
         if(ty<0 || ty>=maxIndex) continue;
         const wrapX=((tx%maxIndex)+maxIndex)%maxIndex;
-        const img=document.createElement('img');
-        img.alt='';
-        img.draggable=false;
-        img.referrerPolicy='no-referrer';
-        img.decoding='async';
-        img.src=tileUrl(zi,wrapX,ty);
-        img.style.left=((tx*TILE-topLeft.x)*scale).toFixed(2)+'px';
-        img.style.top=((ty*TILE-topLeft.y)*scale).toFixed(2)+'px';
-        img.style.width=(TILE*scale).toFixed(2)+'px';
-        img.style.height=(TILE*scale).toFixed(2)+'px';
-        img.onload=()=>{ tileState.loaded++; };
-        img.onerror=()=>{ tileState.failed++; img.style.display='none'; };
-        tileRoot.appendChild(img);
+        const tile=drawGridTile(zi,wrapX,ty);
+        tile.style.position='absolute';
+        tile.style.left=((tx*TILE-topLeft.x)*scale).toFixed(2)+'px';
+        tile.style.top=((ty*TILE-topLeft.y)*scale).toFixed(2)+'px';
+        tile.style.width=(TILE*scale).toFixed(2)+'px';
+        tile.style.height=(TILE*scale).toFixed(2)+'px';
+        tile.style.pointerEvents='none';
+        tileRoot.appendChild(tile);
       }
     }
   }
@@ -160,6 +182,6 @@ function wireUI(){ $('searchBtn').onclick=()=>{ const results=searchStructures($
   ['bpOpacity','bpScale','bpOffsetX','bpOffsetY'].forEach(id=>$(id).oninput=()=>{ state.blueprint.opacity=Number($('bpOpacity').value); state.blueprint.scale=Number($('bpScale').value); state.blueprint.offsetX=Number($('bpOffsetX').value); state.blueprint.offsetY=Number($('bpOffsetY').value); map.redraw(); });
   $('saveBlueprint').onclick=()=>{ saveBlueprintState(); log('BLUEPRINT SAVE'); }; $('resetBlueprint').onclick=()=>{ Object.assign(state.blueprint,{opacity:.45,scale:1,offsetX:0,offsetY:0}); $('bpOpacity').value=.45; $('bpScale').value=1; $('bpOffsetX').value=0; $('bpOffsetY').value=0; map.redraw(); log('BLUEPRINT RESET'); };
 }
-function init(){ setBoot('LOAD_DATA'); state.structures=demoStructures.slice(); populateSelect(state.structures); setBoot('INIT_MAP'); map=state.map=createMapEngine(); initRF(); map.on('move',drawRF); map.on('zoom',drawRF); map.on('resize',()=>{ map.redraw(); drawRF(); }); setBoot('WIRE_UI'); wireUI(); updateSelectionHud(); map.redraw(); setBoot('READY'); log('ARC v17 ready'); }
+function init(){ setBoot('LOAD_DATA'); state.structures=demoStructures.slice(); populateSelect(state.structures); setBoot('INIT_MAP'); map=state.map=createMapEngine(); initRF(); map.on('move',drawRF); map.on('zoom',drawRF); map.on('resize',()=>{ map.redraw(); drawRF(); }); setBoot('WIRE_UI'); wireUI(); updateSelectionHud(); map.redraw(); setBoot('READY'); log('ARC v17 ready — offline graticule map, SIMULATED demo'); if(state.structures[0]){ $('structureSelect').value=state.structures[0].id; lockStructureById(state.structures[0].id); simStep(); startSim(); log('SIMULATED demo running (synthetic device, not real sensing)'); } }
 try{ init(); }catch(err){ fatal(err); }
 })();
