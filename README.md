@@ -28,22 +28,32 @@ This means the repo should be understood as a **prototype + architecture package
 
 ### Primary routes
 
-- **Canonical prototype package:** [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/)
-- **RG Fusion full app (v8.9):** [`ARC_Spatial_Intelligence_RG_Fusion_v8_9/`](ARC_Spatial_Intelligence_RG_Fusion_v8_9/)
+- **Root launcher:** [`index.html`](index.html) — dark grid-card front door linking every build, labelled honestly.
+- **Canonical engine — ARC v10 Offline Worldmap:** [`arc_serverless_v10_complete/`](arc_serverless_v10_complete/) — the strongest real engine here: zero network by default (vendored Leaflet, locally drawn grid, optional local tiles / `.mbtiles`), log-distance path loss, **least-squares multilateration** + weighted + ARC-Core weighted-RSSI centroid estimators, Kalman + particle filtering, kNN fingerprint radio map, GeoJSON room inference, continuum structures/geofences/heat, Accuracy Lab, evidence export.
+- **RuView-style sensing bridge:** inside v10 (`arc/ruview_adapter.js` + panel) — presence/person-count, breathing & heart rate, motion/fall/gesture, pose keypoints and RF room fingerprints via JSON import, host WebSocket, or an injected MQTT client; privacy mode; Home-Assistant / Matter-ready JSON export; deterministic simulated demo feed, labelled simulated. See [`docs/ruview-gap-map.md`](docs/ruview-gap-map.md).
+- **RG Fusion prototype (v8.9):** [`ARC_Spatial_Intelligence_RG_Fusion_v8_9/`](ARC_Spatial_Intelligence_RG_Fusion_v8_9/) — ops-dressed shell; its backend is simulated in-browser and its map fetches online tiles.
+- **Canonical v1 shell:** [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/) — original light shell over online OpenStreetMap tiles; kept for reference, superseded by v10.
 - **Root architecture docs:** [`docs/`](docs/)
 
 ### Fastest local run path
 
-If you want the simplest browser-first local shell, start with:
-
 ```bash
-cd ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1
-python3 -m http.server 8080 -d app
+python3 -m http.server 8080
 ```
 
-Then open `http://localhost:8080`.
+Then open `http://localhost:8080` for the launcher, or go straight to
+`http://localhost:8080/arc_serverless_v10_complete/` for the canonical
+offline engine. Tests: `npm test` (node:test, zero dependencies).
 
-The v17 GPS fallback map shell lives in that same Canonical package (`app/`). It is **not** offline-safe: it fetches OpenStreetMap tiles at runtime.
+**Honest boundaries:** browsers cannot scan Wi-Fi or capture CSI, so
+nothing here captures live RF by itself — positions and sensing values
+come from simulation, imported scans/files, device GPS, or a feed you
+connect. Real RuView-style CSI sensing needs upstream ESP32-class
+hardware: [RuView / WiFi DensePose by rUv (ruvnet)](https://github.com/ruvnet/RuView),
+MIT License, Copyright (c) 2024 rUv. This repo contains no copied
+RuView code, does not vendor the upstream monorepo, and is not branded
+as RuView or Cognitum. Not medical, safety, identity, or verified
+live-pose data.
 
 ---
 
@@ -72,7 +82,8 @@ Signals are treated as **physical observations with uncertainty**, not just isol
 - blueprint / structure-aligned mapping experiments
 - GPS fallback map shell
 - local demo/operator panels
-- two packaged prototype variants (full app + light shell) with changelog history
+- three browser builds (canonical offline v10 engine + RG Fusion and Canonical v1 online-tile prototypes) behind a root launcher
+- RuView-style presence/vitals/motion/pose/fingerprint ingest adapter with validation, privacy mode, smart-home export, and tests
 
 ### Still not represented as production-ready
 
@@ -105,10 +116,13 @@ A-real-time-spatial-signal-intelligence-engine/
 │  ├─ stack.md
 │  ├─ code-surface-audit.md
 │  ├─ seo-promotion.md
-│  └─ repo-setup-checklist.md
+│  ├─ repo-setup-checklist.md
+│  └─ ruview-gap-map.md
 ├─ ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/
 ├─ ARC_Spatial_Intelligence_RG_Fusion_v8_9/
-└─ arc_serverless_v10_complete/
+├─ index.html  (root launcher)
+├─ shared-ads.js / shared-ads.css / ad_config.json  (shared house-ad footer, google_enabled: false)
+└─ arc_serverless_v10_complete/  (canonical offline engine)
 ```
 
 ---
@@ -117,9 +131,9 @@ A-real-time-spatial-signal-intelligence-engine/
 
 | Package | Role | Notes |
 |---|---|---|
-| [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/) | Canonical browser-first package — the v17 GPS fallback map shell | Best first stop for public repo visitors; light shell, no v6/v7/v8 features |
-| [`ARC_Spatial_Intelligence_RG_Fusion_v8_9`](ARC_Spatial_Intelligence_RG_Fusion_v8_9/) | Full app — inference core + ops backend + service layer + XYO visuals + v8.9 local address tiling | The fullest build in the repo; develop against this one |
-| [`arc_serverless_v10_complete`](arc_serverless_v10_complete/) | Older browser package — and the base for the offline worldmap Lucid add-on | Small Leaflet demo; its triangulation is a centroid average and its room inference is an `alert()` stub |
+| [`arc_serverless_v10_complete`](arc_serverless_v10_complete/) | **Canonical engine** — offline worldmap + RuView-style sensing bridge | Multilateration + Kalman, room inference, fingerprint radio map, zero network by default; develop against this one |
+| [`ARC_Spatial_Intelligence_RG_Fusion_v8_9`](ARC_Spatial_Intelligence_RG_Fusion_v8_9/) | Ops-dressed prototype | Dashboard/calibration/lab dressing; backend simulated in-browser (mock polling, local pseudo-auth), online tiles |
+| [`ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1`](ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/) | Original light shell (v17 GPS fallback) | Structure lock + simulated device over online OSM tiles; reference only |
 
 ---
 
@@ -171,11 +185,13 @@ The current repository does not claim validated field calibration across environ
 - [`docs/roadmap.md`](docs/roadmap.md)
 - [`docs/stack.md`](docs/stack.md)
 
-### Serve the canonical package
+### Serve everything (launcher + all builds)
 
 ```bash
-cd ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1
-python3 -m http.server 8080 -d app
+python3 -m http.server 8080
+# launcher:  http://localhost:8080
+# v10:       http://localhost:8080/arc_serverless_v10_complete/
+npm test     # node:test suite, zero dependencies
 ```
 
 ### Serve the RG fusion package

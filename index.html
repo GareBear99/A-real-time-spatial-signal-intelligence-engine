@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARC Spatial Signal Intelligence Engine</title>
+<meta name="description" content="Browser-first spatial signal intelligence: offline RF/Wi-Fi signal mapping, multilateration, Kalman smoothing, room inference, and a RuView-style presence/vitals ingest bridge. Prototype — simulated and imported data, no live RF capture in the browser.">
+<style>
+:root{--bg:#05070d;--panel:#0b101d;--line:#1c2a44;--ink:#e8eefc;--dim:#93a4c4;--acc:#37e0a0;--acc2:#4db8ff;--warn:#ffcf5c}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1100px 500px at 70% -10%,#12264a 0,var(--bg) 55%);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:48px 20px 120px}
+.kicker{letter-spacing:.22em;text-transform:uppercase;color:var(--acc);font-size:12px;font-weight:700}
+h1{font-size:clamp(30px,5vw,52px);line-height:1.08;margin:10px 0 12px}
+.lede{color:var(--dim);max-width:72ch;font-size:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:18px;margin-top:34px}
+.card{background:linear-gradient(180deg,#0d1526,var(--panel));border:1px solid var(--line);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:10px}
+.card.hero{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 18px 50px rgba(0,0,0,.45)}
+.tag{align-self:flex-start;font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.tag.live{color:#04150d;background:var(--acc);border-color:var(--acc)}
+.tag.sim{color:#1a1200;background:var(--warn);border-color:var(--warn)}
+.card h2{margin:0;font-size:22px}.card p{margin:0;color:var(--dim);flex:1}
+.card ul{margin:0;padding-left:18px;color:var(--dim);font-size:14px}
+.btn{display:inline-block;text-align:center;padding:12px 16px;border-radius:10px;background:var(--acc);color:#04150d;font-weight:800;text-decoration:none}
+.btn.ghost{background:transparent;color:var(--acc2);border:1px solid var(--line)}
+.note{margin-top:30px;border:1px solid var(--line);border-radius:14px;padding:18px 20px;color:var(--dim);background:rgba(11,16,29,.7)}
+.note b{color:var(--ink)}a{color:var(--acc2)}
+footer{margin-top:26px;color:var(--dim);font-size:13px}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="kicker">ARC · Spatial Signal Intelligence</div>
+  <h1>Signals become places.</h1>
+  <p class="lede">A browser-first engine that turns RF/Wi-Fi signal observations — simulated,
+  imported, or GPS — into positions, rooms, zones and tracks on a map. The v10 engine below is
+  the canonical build: fully offline by default, with least-squares multilateration, Kalman
+  smoothing, room inference and a RuView-style presence/vitals ingest bridge.</p>
+
+  <section class="grid">
+    <article class="card hero">
+      <span class="tag live">Canonical · Offline</span>
+      <h2>ARC v10 Offline Worldmap</h2>
+      <p>The strongest real engine in this repo. Zero network by default: vendored Leaflet,
+      locally drawn grid, optional local tiles / .mbtiles. Path-loss ranging, multilateration +
+      weighted + ARC-Core centroid estimators, Kalman/particle filtering, kNN fingerprint radio
+      map, GeoJSON room inference, Accuracy Lab, evidence export.</p>
+      <ul><li>Simulated demo signals, clearly badged</li><li>GPX / NMEA / RF-scan file import</li><li>Device GPS when you allow it</li></ul>
+      <a class="btn" href="arc_serverless_v10_complete/index.html">Launch the v10 engine</a>
+    </article>
+
+    <article class="card">
+      <span class="tag sim">Bridge · Import / Simulated</span>
+      <h2>RuView-Style Sensing Bridge</h2>
+      <p>Inside v10: an original adapter that accepts RuView-style presence, person-count,
+      breathing/heart-rate, motion/fall/gesture, pose-keypoint and RF-fingerprint events via
+      JSON import, with WebSocket and MQTT-bridge interfaces for a host-supplied feed. Privacy
+      mode strips pose geometry and RF embeddings. Exports Home-Assistant entities and
+      Matter-ready JSON.</p>
+      <ul><li>No CSI capture in the browser — that needs ESP32-class hardware upstream</li>
+      <li>Demo feed is simulated and labelled simulated</li>
+      <li>Not medical, safety, identity, or verified live-pose data</li></ul>
+      <a class="btn ghost" href="arc_serverless_v10_complete/index.html#ruview">Open the bridge panel</a>
+    </article>
+
+    <article class="card">
+      <span class="tag">Prototype · Online tiles</span>
+      <h2>RG Fusion v8.9</h2>
+      <p>Ops-dressed prototype: dashboard tabs, calibration wizard, Monte-Carlo accuracy lab,
+      geofences, pasted JSON/CSV/NMEA ingest, localStorage sessions. Its “backend” is simulated
+      in-browser (mock polling, local pseudo-auth) and its map fetches online tiles.</p>
+      <a class="btn ghost" href="ARC_Spatial_Intelligence_RG_Fusion_v8_9/app/index.html">Open RG Fusion</a>
+    </article>
+
+    <article class="card">
+      <span class="tag">Prototype · Online tiles</span>
+      <h2>Canonical v1 Shell</h2>
+      <p>The original light shell: structure search/lock, seeded sensors, simulated device,
+      weighted-centroid estimate over online OpenStreetMap tiles. Kept for reference; v10
+      supersedes it.</p>
+      <a class="btn ghost" href="ARC_Spatial_Signal_Intelligence_Engine_Canonical_v1/app/index.html">Open the v1 shell</a>
+    </article>
+  </section>
+
+  <div class="note">
+    <b>Honest boundaries.</b> Browsers cannot scan Wi-Fi or capture CSI, so nothing here captures
+    live RF by itself: positions come from simulation, imported scans/files, device GPS, or a
+    feed you connect. Real RuView-style sensing (ESP32 CSI nodes, presence/vitals from channel
+    state) lives upstream in
+    <a href="https://github.com/ruvnet/RuView">RuView / WiFi DensePose by rUv (ruvnet)</a>,
+    MIT License, Copyright (c) 2024 rUv — this repo integrates with that event surface; it does
+    not vendor the upstream monorepo and is not branded as RuView or Cognitum.
+    See <a href="docs/ruview-gap-map.md">the gap map</a> for exactly what is integrated, what
+    needs hardware, and what is not claimed.
+  </div>
+
+  <footer>MIT © Gary Doman · Launcher works offline from a local copy; the shared house-ad footer
+  (google_enabled: false) only links out when clicked and loads no ad network.</footer>
+</main>
+<script src="shared-ads.js" data-surface="spatial-engine" data-adsense="forbidden" data-config="ad_config.json" defer></script>
+</body>
+</html>

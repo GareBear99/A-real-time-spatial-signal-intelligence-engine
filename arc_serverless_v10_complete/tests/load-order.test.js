@@ -20,7 +20,7 @@ const FILES = [
   'continuum.js', 'filter.js', 'lab.js', 'evidence.js', 'simulator.js',
   'triangulation.js', 'map.js', 'sensors.js', 'rf_canvas.js',
   'room_inference.js', 'fingerprint.js', 'tiles.js', 'rfimport.js',
-  'gps.js', 'settings.js',
+  'gps.js', 'settings.js', 'ruview_adapter.js',
 ];
 
 function loadAll() {
@@ -51,7 +51,7 @@ test('all engine files load in page order and attach their namespaces', () => {
   for (const n of [
     'WorldmapGeo', 'WorldmapPathloss', 'WorldmapEstimator', 'WorldmapContinuum',
     'WorldmapFilter', 'WorldmapLab', 'WorldmapEvidence', 'WorldmapTriangulation',
-    'WorldmapSensors', 'WorldmapGPS', 'WorldmapSettings',
+    'WorldmapSensors', 'WorldmapGPS', 'WorldmapSettings', 'WorldmapRuViewAdapter',
   ]) {
     assert.notEqual(vm.runInContext('typeof ' + n, ctx), 'undefined', n + ' missing');
   }
@@ -82,5 +82,8 @@ test('index.html keeps the offline install shape', () => {
   }
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
   assert.ok(manifest.files.includes('arc/continuum.js'), 'manifest lists continuum.js');
+  assert.ok(manifest.files.includes('arc/ruview_adapter.js'), 'manifest lists ruview_adapter.js');
+  assert.ok(!manifest.files.includes('arc/webgl_rf.js'), 'manifest has no dead webgl_rf.js entry');
+  for (const f of manifest.files) assert.ok(fs.existsSync(path.join(__dirname, '..', f)), 'manifest file exists: ' + f);
   assert.ok(fs.existsSync(path.join(__dirname, '..', 'vendor', 'leaflet.js')), 'vendored leaflet present');
 });

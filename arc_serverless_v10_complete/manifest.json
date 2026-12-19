@@ -1,1 +1,227 @@
-{"base":{"files":["index.html","README.txt","arc/bus.js","arc/entities.js","arc/simulator.js","arc/triangulation.js","arc/map.js","arc/sensors.js","arc/webgl_rf.js","arc/room_inference.js"],"note":"Built off the FIRST one — the zip Gary gave us (arc_serverless_v10_complete.zip). The zip is the authority for the base engine; this package is the zip plus the offline conversion."},"description":"ARC v10 spatial signal engine as an offline world map — multi-device tracking, RF visualization, sensor mesh, triangulated location, path history. No server, no network.","entry":"index.html","files":["index.html","manifest.json","README.md","vendor/leaflet.js","vendor/leaflet.css","vendor/leaflet-heat.js","arc/bus.js","arc/entities.js","arc/simulator.js","arc/triangulation.js","arc/map.js","arc/sensors.js","arc/webgl_rf.js","arc/room_inference.js","arc/gps.js","arc/settings.js","arc/continuum.js"],"id":"offline-worldmap","name":"Offline Worldmap","offline":{"defaultGpsSource":"none","defaultTileMode":"grid","gpsSources":["none","simulator","geolocation","gpx","nmea"],"note":"Default mode needs zero network: grid tiles are drawn locally, GPS defaults to none, the simulator is opt-in. Local tiles are a {z}/{x}/{y}.png directory the user points at.","tileModes":["grid","local","url"]},"settingsSchema":[{"default":52.131,"key":"centerLat","label":"Centre latitude","max":90,"min":-90,"type":"number"},{"default":-122.141,"key":"centerLon","label":"Centre longitude","max":180,"min":-180,"type":"number"},{"default":15,"key":"zoom","label":"Zoom","max":19,"min":0,"type":"number"},{"default":"grid","key":"tileMode","label":"Tile source","options":["grid","local","url"],"type":"select"},{"default":"","key":"tilePath","label":"Tile directory / path","type":"string"},{"default":"","key":"tileUrlTemplate","label":"Tile URL template","type":"string"},{"default":"none","key":"gpsSource","label":"GPS source","options":["none","simulator","geolocation","gpx","nmea"],"type":"select"},{"default":["phone1","phone2"],"key":"simulatorDevices","label":"Simulator devices","type":"string-list"},{"default":600,"key":"simulatorIntervalMs","label":"Simulator interval (ms)","max":60000,"min":100,"type":"number"},{"default":true,"key":"showPaths","label":"Show paths","type":"boolean"},{"default":true,"key":"showContinuum","label":"Show structures & geofences (continuum)","type":"boolean"},{"default":false,"key":"showContinuumHeat","label":"Show track heat grid (continuum)","type":"boolean"}],"sourceRepo":{"branch":"main","note":"Companion repo for this plugin — the fetchedAtInstall source. The repo copy and the zip are identical (parent-verified byte-for-byte). If the repo copy ever drifts from the zip, the zip is the authority for the base. Install fetches the repo tarball for the HEAD commit and uses arc_serverless_v10_complete/ inside it; the fetched copy must be this offline build (vendor/ present, no unpkg/openstreetmap references) or the install fails with a clear error.","packagePath":"arc_serverless_v10_complete/","repo":"GareBear99/A-real-time-spatial-signal-intelligence-engine","url":"https://github.com/GareBear99/A-real-time-spatial-signal-intelligence-engine"},"vendor":{"files":["vendor/leaflet.js","vendor/leaflet.css","vendor/leaflet-heat.js"],"leaflet":"1.9.4","leafletHeat":"0.2.0","note":"Vendored at build time from unpkg. Leaflet is BSD-2-Clause (c) Vladimir Agafonkin — license header kept in leaflet.js. No runtime network."},"version":"1.0.0"}
+{
+  "base": {
+    "files": [
+      "index.html",
+      "manifest.json",
+      "README.md",
+      "README.txt",
+      "vendor/leaflet.js",
+      "vendor/leaflet.css",
+      "vendor/leaflet-heat.js",
+      "vendor/sql-wasm.js",
+      "vendor/sql-wasm.wasm",
+      "vendor/Leaflet.TileLayer.MBTiles.js",
+      "vendor/VENDORED.md",
+      "vendor/images/marker-icon.png",
+      "vendor/images/marker-icon-2x.png",
+      "vendor/images/marker-shadow.png",
+      "arc/bus.js",
+      "arc/continuum.js",
+      "arc/entities.js",
+      "arc/estimator.js",
+      "arc/evidence.js",
+      "arc/filter.js",
+      "arc/fingerprint.js",
+      "arc/geo.js",
+      "arc/gps.js",
+      "arc/lab.js",
+      "arc/map.js",
+      "arc/pathloss.js",
+      "arc/rf_canvas.js",
+      "arc/rfimport.js",
+      "arc/room_inference.js",
+      "arc/ruview_adapter.js",
+      "arc/sensors.js",
+      "arc/settings.js",
+      "arc/simulator.js",
+      "arc/tiles.js",
+      "arc/triangulation.js"
+    ],
+    "note": "Base engine package (arc_serverless_v10_complete) plus the offline conversion and the RuView-style ingest adapter. File list regenerated 2026-12-18: arc/webgl_rf.js never existed in this build (rf_canvas.js is the RF renderer) and every shipped module/vendor file is now listed."
+  },
+  "description": "ARC v10 spatial signal engine as an offline world map \u2014 multilateration/Kalman position estimation from simulated, imported, or GPS observations; sensor mesh; room inference; RuView-style presence/vitals ingest bridge (JSON import, host WebSocket/MQTT interfaces, simulated demo feed). No server, no network by default, no browser CSI capture.",
+  "entry": "index.html",
+  "files": [
+    "index.html",
+    "manifest.json",
+    "README.md",
+    "README.txt",
+    "vendor/leaflet.js",
+    "vendor/leaflet.css",
+    "vendor/leaflet-heat.js",
+    "vendor/sql-wasm.js",
+    "vendor/sql-wasm.wasm",
+    "vendor/Leaflet.TileLayer.MBTiles.js",
+    "vendor/VENDORED.md",
+    "vendor/images/marker-icon.png",
+    "vendor/images/marker-icon-2x.png",
+    "vendor/images/marker-shadow.png",
+    "arc/bus.js",
+    "arc/continuum.js",
+    "arc/entities.js",
+    "arc/estimator.js",
+    "arc/evidence.js",
+    "arc/filter.js",
+    "arc/fingerprint.js",
+    "arc/geo.js",
+    "arc/gps.js",
+    "arc/lab.js",
+    "arc/map.js",
+    "arc/pathloss.js",
+    "arc/rf_canvas.js",
+    "arc/rfimport.js",
+    "arc/room_inference.js",
+    "arc/ruview_adapter.js",
+    "arc/sensors.js",
+    "arc/settings.js",
+    "arc/simulator.js",
+    "arc/tiles.js",
+    "arc/triangulation.js"
+  ],
+  "id": "offline-worldmap",
+  "name": "Offline Worldmap",
+  "offline": {
+    "defaultGpsSource": "none",
+    "defaultTileMode": "grid",
+    "gpsSources": [
+      "none",
+      "simulator",
+      "geolocation",
+      "gpx",
+      "nmea"
+    ],
+    "note": "Default mode needs zero network: grid tiles are drawn locally, GPS defaults to none, the simulator is opt-in. Local tiles are a {z}/{x}/{y}.png directory the user points at.",
+    "tileModes": [
+      "grid",
+      "local",
+      "url"
+    ]
+  },
+  "settingsSchema": [
+    {
+      "default": 52.131,
+      "key": "centerLat",
+      "label": "Centre latitude",
+      "max": 90,
+      "min": -90,
+      "type": "number"
+    },
+    {
+      "default": -122.141,
+      "key": "centerLon",
+      "label": "Centre longitude",
+      "max": 180,
+      "min": -180,
+      "type": "number"
+    },
+    {
+      "default": 15,
+      "key": "zoom",
+      "label": "Zoom",
+      "max": 19,
+      "min": 0,
+      "type": "number"
+    },
+    {
+      "default": "grid",
+      "key": "tileMode",
+      "label": "Tile source",
+      "options": [
+        "grid",
+        "local",
+        "url"
+      ],
+      "type": "select"
+    },
+    {
+      "default": "",
+      "key": "tilePath",
+      "label": "Tile directory / path",
+      "type": "string"
+    },
+    {
+      "default": "",
+      "key": "tileUrlTemplate",
+      "label": "Tile URL template",
+      "type": "string"
+    },
+    {
+      "default": "none",
+      "key": "gpsSource",
+      "label": "GPS source",
+      "options": [
+        "none",
+        "simulator",
+        "geolocation",
+        "gpx",
+        "nmea"
+      ],
+      "type": "select"
+    },
+    {
+      "default": [
+        "phone1",
+        "phone2"
+      ],
+      "key": "simulatorDevices",
+      "label": "Simulator devices",
+      "type": "string-list"
+    },
+    {
+      "default": 600,
+      "key": "simulatorIntervalMs",
+      "label": "Simulator interval (ms)",
+      "max": 60000,
+      "min": 100,
+      "type": "number"
+    },
+    {
+      "default": true,
+      "key": "showPaths",
+      "label": "Show paths",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "key": "showContinuum",
+      "label": "Show structures & geofences (continuum)",
+      "type": "boolean"
+    },
+    {
+      "default": false,
+      "key": "showContinuumHeat",
+      "label": "Show track heat grid (continuum)",
+      "type": "boolean"
+    }
+  ],
+  "sourceRepo": {
+    "branch": "main",
+    "note": "Companion repo for this plugin \u2014 the fetchedAtInstall source. The repo copy and the zip are identical (parent-verified byte-for-byte). If the repo copy ever drifts from the zip, the zip is the authority for the base. Install fetches the repo tarball for the HEAD commit and uses arc_serverless_v10_complete/ inside it; the fetched copy must be this offline build (vendor/ present, no unpkg/openstreetmap references) or the install fails with a clear error.",
+    "packagePath": "arc_serverless_v10_complete/",
+    "repo": "GareBear99/A-real-time-spatial-signal-intelligence-engine",
+    "url": "https://github.com/GareBear99/A-real-time-spatial-signal-intelligence-engine"
+  },
+  "vendor": {
+    "files": [
+      "vendor/leaflet.js",
+      "vendor/leaflet.css",
+      "vendor/leaflet-heat.js",
+      "vendor/sql-wasm.js",
+      "vendor/sql-wasm.wasm",
+      "vendor/Leaflet.TileLayer.MBTiles.js",
+      "vendor/VENDORED.md",
+      "vendor/images/marker-icon.png",
+      "vendor/images/marker-icon-2x.png",
+      "vendor/images/marker-shadow.png"
+    ],
+    "leaflet": "1.9.4",
+    "leafletHeat": "0.2.0",
+    "note": "Vendored Leaflet 1.9.4 (BSD-2-Clause), leaflet-heat 0.2.0, sql.js 1.13.0 (MIT). No runtime network by default."
+  },
+  "version": "1.0.0",
+  "ruviewBridge": {
+    "module": "arc/ruview_adapter.js",
+    "upstream": "RuView / WiFi DensePose by rUv (ruvnet), MIT, Copyright (c) 2024 rUv, https://github.com/ruvnet/RuView",
+    "note": "Original adapter code; no upstream code vendored. Events are source-supplied/simulated; not medical, safety, identity, or verified live-pose data. Real CSI sensing requires upstream ESP32-class hardware."
+  }
+}
