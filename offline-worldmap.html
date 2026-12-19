@@ -734,6 +734,8 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #visionRune{margin-top:8px;padding:7px;border:1px solid #00e5ff;color:#bffcff;font-size:11px;line-height:1.45;word-break:break-all}
 #visionRune b{color:#fff;margin:0}
 #visionRune.fail{border-color:#f44;color:#ffb3b3}
+.blueprint-tiles{filter:invert(1) grayscale(1) brightness(1.15) contrast(1.1) sepia(1) hue-rotate(185deg) saturate(4.5)}
+.leaflet-container.blueprint-bg{background:#0b3d91}
 @media(max-width:760px){#mapTypes{width:168px}#ui{width:205px}}
 details{margin-top:8px}
 details summary{cursor:pointer;font-size:11px}
@@ -776,6 +778,7 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <label>Map picture
 <select id="tileMode">
 <option value="street">Street map (houses, OpenStreetMap)</option>
+<option value="blueprint">Blueprint houses (offline, Williams Lake)</option>
 <option value="satellite">Satellite (offline, Williams Lake)</option>
 <option value="grid">World map (built-in, offline)</option>
 <option value="gridonly">Coordinate grid only</option>
@@ -822,6 +825,7 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <div id="mapTypes" aria-label="Map types">
 <b>Map types</b>
 <button type="button" data-map-type="street" class="active" aria-pressed="true">Street map (houses)</button>
+<button type="button" data-map-type="blueprint" aria-pressed="false">Blueprint houses (offline)</button>
 <button type="button" data-map-type="satellite" aria-pressed="false">Satellite (offline)</button>
 <button type="button" data-map-type="grid" aria-pressed="false">Embedded world (offline)</button>
 <button type="button" data-map-type="gridonly" aria-pressed="false">Coordinate grid</button>
@@ -2713,8 +2717,8 @@ function buildTileLayer(settings) {
     }
     return new GridTileLayer();
   }
-  if (mode === 'street') {
-    var layer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' });
+  if (mode === 'street' || mode === 'blueprint') {
+    var layer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors', className: mode === 'blueprint' ? 'blueprint-tiles' : '' });
     layer.getTileUrl = function(coords) {
       var key = coords.z + '/' + coords.x + '/' + coords.y;
       return (typeof STREET_TILES !== 'undefined' && STREET_TILES[key]) || ('https://tile.openstreetmap.de/' + key + '.png');
@@ -2752,6 +2756,7 @@ function setTileLayer(settings) {
   if (tileLayer) map.removeLayer(tileLayer);
   tileLayer = next;
   tileLayer.addTo(map);
+  if (map.getContainer) map.getContainer().classList.toggle('blueprint-bg', !!(settings && settings.tileMode === 'blueprint'));
   setWorldLayersVisible(!settings || !settings.tileMode || settings.tileMode === 'grid');
   if (typeof renderGPSLayer === 'function') renderGPSLayer();
 }
@@ -2936,6 +2941,7 @@ function initMap(settings) {
   placeLabelGroup = L.layerGroup();
   tileLayer = buildTileLayer(s);
   tileLayer.addTo(map);
+  if (map.getContainer) map.getContainer().classList.toggle('blueprint-bg', s.tileMode === 'blueprint');
   setWorldLayersVisible(!s.tileMode || s.tileMode === 'grid');
   map.on('moveend zoomend', refreshPlaceLabels);
   setTimeout(() => { map.invalidateSize(); refreshPlaceLabels(); }, 50);
@@ -5165,7 +5171,7 @@ function sanitizeWorldmapSettings(raw) {
   if (isFiniteNumber(raw.centerLat) && raw.centerLat >= -90 && raw.centerLat <= 90) out.centerLat = raw.centerLat;
   if (isFiniteNumber(raw.centerLon) && raw.centerLon >= -180 && raw.centerLon <= 180) out.centerLon = raw.centerLon;
   if (isFiniteNumber(raw.zoom) && raw.zoom >= 0 && raw.zoom <= 19) out.zoom = Math.floor(raw.zoom);
-  if (raw.tileMode === 'street' || raw.tileMode === 'satellite' || raw.tileMode === 'grid' || raw.tileMode === 'gridonly' || raw.tileMode === 'local' || raw.tileMode === 'url' || raw.tileMode === 'mbtiles') out.tileMode = raw.tileMode;
+  if (raw.tileMode === 'street' || raw.tileMode === 'blueprint' || raw.tileMode === 'satellite' || raw.tileMode === 'grid' || raw.tileMode === 'gridonly' || raw.tileMode === 'local' || raw.tileMode === 'url' || raw.tileMode === 'mbtiles') out.tileMode = raw.tileMode;
   if (typeof raw.tilePath === 'string') out.tilePath = raw.tilePath.trim();
   if (typeof raw.tileUrlTemplate === 'string') out.tileUrlTemplate = raw.tileUrlTemplate.trim();
   if (typeof raw.mbtilesPath === 'string') out.mbtilesPath = raw.mbtilesPath.trim();
@@ -5500,6 +5506,7 @@ document.getElementById('gpsSource').addEventListener('change', (e) => {
 });
 var MAP_TYPE_NOTES = {
   street: 'Original street map with houses and buildings (OpenStreetMap).',
+  blueprint: 'Blueprint houses — Williams Lake street/houses linework embedded in this file, blueprint rendering (OpenStreetMap).',
   satellite: 'Satellite offline view — Williams Lake imagery embedded in this file (EOxCloudless Sentinel-2 2016, CC BY 4.0).',
   grid: 'Embedded world map, no network needed.',
   gridonly: 'Coordinate grid only, no network needed.',
@@ -5522,6 +5529,7 @@ function chooseMapType(mode) {
   if (mode === 'url') patch.tileUrlTemplate = document.getElementById('tileUrlTemplate').value.trim();
   WorldmapSettings.set(patch);
   if (mode === 'satellite' && typeof map !== 'undefined' && map && map.getZoom() > 14) map.setZoom(14);
+  if (mode === 'blueprint' && typeof map !== 'undefined' && map && map.getZoom() < 16) map.setZoom(16);
   document.getElementById('tileMode').value = mode;
   syncMapTypePanel(mode);
   if (mode === 'mbtiles') document.getElementById('mbtilesFile').click();
@@ -5547,6 +5555,7 @@ syncMapTypePanel(WorldmapSettings.get().tileMode || 'street');
 document.getElementById('tileMode').addEventListener('change', (e) => {
   WorldmapSettings.set({ tileMode: e.target.value });
   if (e.target.value === 'satellite' && typeof map !== 'undefined' && map && map.getZoom() > 14) map.setZoom(14);
+  if (e.target.value === 'blueprint' && typeof map !== 'undefined' && map && map.getZoom() < 16) map.setZoom(16);
   syncMapTypePanel(e.target.value);
 });
 document.getElementById('gpxFile').addEventListener('change', (e) => {
