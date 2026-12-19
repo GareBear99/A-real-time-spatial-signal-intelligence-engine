@@ -1969,12 +1969,17 @@ if (typeof window !== 'undefined') window.WorldmapFilter = WorldmapFilter;
 /**
  * ARC v10 — Offline Worldmap plugin: Accuracy Lab + calibration wizard.
  *
- * Step 0 of the plan: measure first. runAccuracyLab is the v8.9
- * seeded Monte Carlo ported to pure functions — random truth
- * points inside the structure polygon (seeded), observations
- * through the forward model, estimate, error =
+ * Step 0 of the plan: measure first. runAccuracyLab is a
+ * seeded Monte Carlo in pure functions — a STATIC truth point
+ * held fixed, then a WALKING truth moving continuously between
+ * seeded waypoints at walking speed, observations through the
+ * forward model, estimate, error =
  * distanceMeters(truth, estimate). Returns RMSE / P50 / P95 /
- * mean confidence. runCalibrationWizard derives a tuned
+ * mean confidence, overall and per scenario. (The old lab
+ * random-jumped the truth every frame while smoothing against
+ * the previous fix, so it measured lag on a teleporting target
+ * ~6 m RMSE, not positioning accuracy — fixed 2026-12-19.)
+ * runCalibrationWizard derives a tuned
  * noise/attenuation profile from observation history, same
  * formulas as v8.
  *
@@ -2039,9 +2044,9 @@ function makeObservations(truth, sensors, truthFloor, profile, rnd) {
 }
 
 /**
- * Seeded Monte Carlo accuracy run (v8: runAccuracyLab).
+ * Seeded Monte Carlo accuracy run — static + walking truth.
  * options: {frames=120, seed=101, sensors, structure,
- *   estimator, method, profile}
+ *   estimator, method, profile, walkSpeedMps=1.2, warmup=5}
  *   sensors: [{id,lat,lon,floor,reliability,history}] — default
  *     is the 5 seeded sensors for the structure.
  *   structure: {polygon, levels} or a polygon array — default
@@ -2054,7 +2059,24 @@ function makeObservations(truth, sensors, truthFloor, profile, rnd) {
  *     estimator (multilaterate takes (observations, sensors,
  *     options), not the lab's (observations, structure,
  *     previous, floor, opts) shape).
- * Returns {frames, seed, method, rmse, p50, p95, meanConfidence}.
+ *
+ * Truth model (the honest part): half the frames hold ONE
+ * seeded truth point fixed (standing still); half walk a
+ * continuous path between seeded waypoints at walkSpeedMps,
+ * one frame = one second, so consecutive truths are at most
+ * walkSpeedMps metres apart — never a teleport. The
+ * estimator's `previous` smoothing state resets at the start
+ * of each scenario, and the first `warmup` frames of each
+ * scenario (acquisition) are excluded from the stats, the
+ * same convention as the 2026-12-19 benchmark. Floor is held
+ * fixed per run; the old lab also re-rolled the floor every
+ * frame. This measures positioning under modelled RSSI
+ * noise — it is NOT a field-hardware measurement.
+ * Returns {frames (measured), generatedFrames, seed, method,
+ *   truthMode:'static+walking', walkSpeedMps, warmup,
+ *   rmse, p50, p95, meanConfidence,
+ *   scenarios:{static:{frames,rmse,p50,p95},
+ *              walking:{frames,rmse,p50,p95}}}.
  */
 function runAccuracyLab(options) {
   const opts = options || {};
@@ -2066,6 +2088,8 @@ function runAccuracyLab(options) {
   const sensors = opts.sensors || buildSensorsForStructure(structure);
   const profile = opts.profile || 'balanced';
   const method = opts.method === 'multilateration' ? 'multilateration' : 'weighted';
+  const walkSpeedMps = Math.max(0.1, Math.min(3, Number(opts.walkSpeedMps) || 1.2));
+  const warmup = Math.max(0, Math.min(20, Math.floor(Number(opts.warmup == null ? 5 : opts.warmup))));
   const estimator =
     opts.estimator ||
     (method === 'multilateration'
@@ -2077,32 +2101,97 @@ function runAccuracyLab(options) {
           })
       : WorldmapEstimator.estimateFromObservations);
   const rnd = WorldmapGeo.randomSeededInt(seed);
+  const truthFloor = 1 + Math.floor(rnd() * levels);
 
-  let previous = null;
-  const errors = [];
-  const confidences = [];
-  for (let i = 0; i < frames; i++) {
-    const truth = WorldmapGeo.seededPointInPolygon(polygon, rnd() * 999 + i + 1);
-    const truthFloor = 1 + Math.floor(rnd() * levels);
-    const observations = makeObservations(truth, sensors, truthFloor, profile, rnd);
-    const est = estimator(observations, structure, previous, truthFloor, { profile });
-    previous = (est && est.point) || previous;
-    const error = est && est.point ? WorldmapGeo.distanceMeters(truth, est.point) : 999;
-    errors.push(error);
-    confidences.push((est && est.confidence) || 0);
+  const staticFrames = Math.floor(frames / 2);
+  const walkingFrames = frames - staticFrames;
+
+  // Static truth: one seeded point, held for every frame.
+  const staticTruth = WorldmapGeo.seededPointInPolygon(polygon, seed * 31 + 7);
+
+  // Walking truth: continuous path through seeded waypoints,
+  // advanced walkSpeedMps metres per frame (1 frame = 1 s).
+  const waypoints = [];
+  for (let w = 0; w < 8; w++) {
+    waypoints.push(WorldmapGeo.seededPointInPolygon(polygon, seed * 131 + w * 17 + 3));
   }
-  const sorted = [...errors].sort((a, b) => a - b);
-  const rmse = Math.sqrt(errors.reduce((a, b) => a + b * b, 0) / errors.length);
-  const p50 = sorted[Math.floor(sorted.length * 0.5)];
-  const p95 = sorted[Math.floor(sorted.length * 0.95)] || sorted[sorted.length - 1];
+  const walkingTruths = [];
+  {
+    let pos = waypoints[0];
+    let target = 1;
+    for (let i = 0; i < walkingFrames; i++) {
+      walkingTruths.push(pos);
+      let step = walkSpeedMps;
+      let guard = 0;
+      while (step > 0 && guard++ < 16) {
+        const goal = waypoints[target % waypoints.length];
+        const dist = WorldmapGeo.distanceMeters(pos, goal);
+        if (dist <= step) {
+          pos = goal;
+          step -= dist;
+          target++;
+        } else {
+          const f = step / dist;
+          pos = {
+            lat: pos.lat + (goal.lat - pos.lat) * f,
+            lon: pos.lon + (goal.lon - pos.lon) * f,
+          };
+          step = 0;
+        }
+      }
+    }
+  }
+
+  function runScenario(truths) {
+    let previous = null; // reset per scenario: no cross-scenario lag
+    const errors = [];
+    const confidences = [];
+    truths.forEach((truth, i) => {
+      const observations = makeObservations(truth, sensors, truthFloor, profile, rnd);
+      const est = estimator(observations, structure, previous, truthFloor, { profile });
+      previous = (est && est.point) || previous;
+      if (i < warmup) return; // acquisition frames excluded from stats
+      errors.push(est && est.point ? WorldmapGeo.distanceMeters(truth, est.point) : 999);
+      confidences.push((est && est.confidence) || 0);
+    });
+    return { errors, confidences };
+  }
+
+  function summarize(errors) {
+    if (!errors.length) return { frames: 0, rmse: 0, p50: 0, p95: 0 };
+    const sorted = [...errors].sort((a, b) => a - b);
+    const rmse = Math.sqrt(errors.reduce((a, b) => a + b * b, 0) / errors.length);
+    return {
+      frames: errors.length,
+      rmse: Number(rmse.toFixed(2)),
+      p50: Number(sorted[Math.floor(sorted.length * 0.5)].toFixed(2)),
+      p95: Number((sorted[Math.floor(sorted.length * 0.95)] || sorted[sorted.length - 1]).toFixed(2)),
+    };
+  }
+
+  const staticRun = runScenario(Array.from({ length: staticFrames }, () => staticTruth));
+  const walkingRun = runScenario(walkingTruths);
+  const allErrors = [...staticRun.errors, ...walkingRun.errors];
+  const allConfidences = [...staticRun.confidences, ...walkingRun.confidences];
+  const overall = summarize(allErrors);
   return {
-    frames,
+    frames: overall.frames,
+    generatedFrames: frames,
     seed,
     method,
-    rmse: Number(rmse.toFixed(2)),
-    p50: Number(p50.toFixed(2)),
-    p95: Number(p95.toFixed(2)),
-    meanConfidence: Number((confidences.reduce((a, b) => a + b, 0) / confidences.length).toFixed(3)),
+    truthMode: 'static+walking',
+    walkSpeedMps,
+    warmup,
+    rmse: overall.rmse,
+    p50: overall.p50,
+    p95: overall.p95,
+    meanConfidence: Number(
+      (allConfidences.reduce((a, b) => a + b, 0) / Math.max(1, allConfidences.length)).toFixed(3),
+    ),
+    scenarios: {
+      static: summarize(staticRun.errors),
+      walking: summarize(walkingRun.errors),
+    },
   };
 }
 
@@ -5585,8 +5674,9 @@ function applyWorldmapSettingsFromUI() {
 }
 
 /* One-click accuracy check (Accuracy Lab): runs the seeded
- * test track through the current estimator and reports the
- * error in plain words. Nothing is claimed without this. */
+ * static + walking test through the current estimator and
+ * reports the error in plain words. Nothing is claimed
+ * without this. */
 function runAccuracyCheck() {
   const line = document.getElementById('accuracyLine');
   if (typeof WorldmapLab === 'undefined' || !WorldmapLab.runAccuracyLab) {
@@ -5604,8 +5694,11 @@ function runAccuracyCheck() {
   }
   window.__lastAccuracyReport = report;
   if (line) {
-    line.textContent = 'How accurate: about ' + report.rmse + ' m off on average — half the time within '
-      + report.p50 + ' m, almost always within ' + report.p95 + ' m.';
+    const sc = report.scenarios || {};
+    line.textContent = 'How accurate (static + walking test, modelled signal): about ' + report.rmse
+      + ' m RMSE — standing still ' + (sc.static ? sc.static.rmse : '?') + ' m, walking '
+      + (sc.walking ? sc.walking.rmse : '?') + ' m; half the time within ' + report.p50
+      + ' m, almost always within ' + report.p95 + ' m. Modelled, not field hardware yet.';
   }
 }
 
