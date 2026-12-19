@@ -7733,5 +7733,398 @@ if (typeof window !== 'undefined') {
 }
 </script>
 
+<script>
+/* NCO-RINGS-BEGIN */
+/* All software rings registry for the ARC offline worldmap.
+ * Every ring family named in the NCO record is registered as a
+ * software object with a deterministic sigil address (the laser-
+ * engraved sigil as universal QR/address), a sigil coordinate in
+ * the monument LR frame, and calibration tracking: repeated casts
+ * accumulate observations, residuals converge as 1/sqrt(N), and a
+ * ring locks when predicted position error falls below 0.5 m.
+ * Honest boundary: a cast observation in software is labelled
+ * SIMULATED unless a real fix (GPS / RuView / loaded file) is fed
+ * for that ring; the registry never claims a physical detection
+ * of an inanimate ring without such a fix. Counts 7/9/11 are
+ * separate architectures, registered side by side, not additive
+ * physical rings. */
+const WorldmapRings = (() => {
+  'use strict';
+  const LOCK_TOL_M = 0.5;
+  const FAMILIES = [
+    { key: 'master-full', label: 'Master-Full frame (R1–R7)', radiusLR: 2.0,
+      names: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'] },
+    { key: 'clairvoyant', label: 'Nine Clairvoyant Rings', radiusLR: 2.6,
+      names: ['Vortex', 'Puppet', 'Eye', 'Solar', 'Gravity', 'Polarity',
+        'Pride', 'Trajectory', 'Clairvoyance'] },
+    { key: 'apprentice', label: 'Apprentice Rings I–III', radiusLR: 1.2,
+      names: ['Apprentice I', 'Apprentice II', 'Apprentice III'] },
+    { key: 'opposing', label: 'Opposing Rings + Opposite Ring', radiusLR: 1.6,
+      names: ['Opposing Dark-V', 'Opposing Light-V', 'Opposite Ring'] },
+    { key: 'gate', label: 'Eleven Gate Rings', radiusLR: 3.2,
+      names: Array.from({ length: 11 }, (_, i) => 'Gate Ring ' + (i + 1)) },
+    { key: 'healing', label: 'Seven Healing Platinum Rings', radiusLR: 1.8,
+      names: Array.from({ length: 7 }, (_, i) => 'Healing Platinum ' + (i + 1)) },
+    { key: 'archangel', label: 'Archangel Stream Rings', radiusLR: 2.9,
+      names: Array.from({ length: 7 }, (_, i) => 'Archangel Stream ' + (i + 1))
+        .concat(['Archangel Eighth Mage Ring']) },
+    { key: 'named', label: 'Named rings', radiusLR: 2.3,
+      names: ['Single-Base Spell Ring', 'Gate Ritual Ring', 'Dwarven Intent Ring',
+        'Leyline Ring', '97-Rune Ring', '18D All-Power Ring',
+        'Dwarven Spectral Ritual Ring', 'Sun Gravity Ring', 'Anti-Sun Ring',
+        'Nine-Ring Whole', 'Nine-Ring Dome Reaction Wave',
+        'Morvexa Permanent Ring'] },
+  ];
+  function fnv(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+  }
+  function slug(s) {
+    return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  }
+  const registry = [];
+  const byId = {};
+  FAMILIES.forEach(fam => {
+    fam.names.forEach((name, i) => {
+      const id = fam.key + '/' + slug(name);
+      const angle = (i / fam.names.length) * Math.PI * 2 - Math.PI / 2;
+      const ring = {
+        id, name, family: fam.key, familyLabel: fam.label, index: i + 1,
+        sigil: 'SIGIL://NCO/RING/' + fam.key.toUpperCase() + '/' +
+          slug(name).toUpperCase() + '#' + fnv(id),
+        /* Sigil coordinate in the monument LR frame. */
+        lr: { x: +(Math.cos(angle) * fam.radiusLR).toFixed(4),
+              y: +(Math.sin(angle) * fam.radiusLR).toFixed(4),
+              radius: fam.radiusLR, angleDeg: +(angle * 180 / Math.PI).toFixed(1) },
+        casts: 0, observations: 0, residualSqSum: 0, residuals: [],
+        sigmaM: null, predictedErrorM: null, locked: false,
+        lastFix: null, simulated: null, insideDome: null,
+      };
+      registry.push(ring);
+      byId[id] = ring;
+    });
+  });
+  const events = [];
+  let layer = null;
+  const markers = {};
+  let seed = 101;
+  function rand() { // deterministic LCG so demo/tests reproduce
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  function gauss() {
+    let u = 0, v = 0;
+    while (!u) u = rand();
+    while (!v) v = rand();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  function logEvent(type, text, extra) {
+    const ev = Object.assign({ type, text, time: Date.now() }, extra || {});
+    events.push(ev);
+    if (events.length > 200) events.splice(0, events.length - 200);
+    renderPanel();
+    return ev;
+  }
+  function save() {
+    try {
+      const cal = {};
+      registry.forEach(r => {
+        if (r.casts) cal[r.id] = { casts: r.casts, observations: r.observations,
+          residualSqSum: r.residualSqSum, locked: r.locked, lastFix: r.lastFix,
+          simulated: r.simulated };
+      });
+      localStorage.setItem('arc-worldmap-rings', JSON.stringify(cal));
+    } catch (e) { /* storage optional */ }
+  }
+  function load() {
+    try {
+      const cal = JSON.parse(localStorage.getItem('arc-worldmap-rings') || '{}');
+      Object.keys(cal).forEach(id => {
+        const r = byId[id];
+        if (!r) return;
+        Object.assign(r, cal[id]);
+        updateStats(r);
+      });
+    } catch (e) { /* fresh start */ }
+  }
+  function updateStats(r) {
+    if (r.observations > 0) {
+      /* Robust sigma from median residual (Rayleigh median =
+       * 1.177 sigma) so one outlier fix cannot poison the lock. */
+      const sorted = (r.residuals || []).slice().sort((a, b) => a - b);
+      const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+      r.sigmaM = median / 1.177;
+      r.predictedErrorM = r.sigmaM / Math.sqrt(r.observations);
+      const was = r.locked;
+      r.locked = r.predictedErrorM < LOCK_TOL_M && r.observations >= 7;
+      if (r.locked && !was) {
+        logEvent('ring-lock', r.name + ' calibration LOCKED — predicted error ' +
+          r.predictedErrorM.toFixed(2) + ' m after ' + r.casts + ' casts' +
+          (r.simulated ? ' [SIMULATED observations]' : ' [REAL observations]'),
+          { ringId: r.id });
+      }
+    }
+    return r;
+  }
+  function monument() {
+    try {
+      if (typeof WorldmapDomes !== 'undefined' && WorldmapDomes.monuments.length) {
+        return WorldmapDomes.monuments[WorldmapDomes.monuments.length - 1];
+      }
+    } catch (e) {}
+    return null;
+  }
+  function metresPerLR() {
+    try {
+      if (typeof WorldmapDomes !== 'undefined') return WorldmapDomes.metresPerLR;
+    } catch (e) {}
+    return 50;
+  }
+  /* Predicted lat/lon of a ring from its sigil coordinate in the
+   * monument frame. Null when no monument anchors the frame —
+   * a sigil address alone does not spawn a ring anywhere. */
+  function predictedFix(r) {
+    const m = monument();
+    if (!m) return null;
+    const scale = metresPerLR();
+    const dxM = r.lr.x * scale, dyM = r.lr.y * scale;
+    return {
+      lat: m.lat + dyM / 111320,
+      lon: m.lon + dxM / (111320 * Math.cos(m.lat * Math.PI / 180)),
+    };
+  }
+  function haversineM(a, b) {
+    const R = 6371008.8, rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad, dLon = (b.lon - a.lon) * rad;
+    const s = Math.sin(dLat / 2) ** 2 +
+      Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+  }
+  /* One cast: an observation tied to the sigil address. With no
+   * supplied fix it is a SIMULATED observation (sigma 2 m/axis)
+   * around the predicted position, labelled as such. A supplied
+   * real fix (GPS/RuView/file) carries simulated:false. */
+  function cast(ringId, fix) {
+    const r = byId[ringId];
+    if (!r) return { ok: false, error: 'unknown ring ' + ringId };
+    const pred = predictedFix(r);
+    let obs, simulated;
+    if (fix && Number.isFinite(fix.lat) && Number.isFinite(fix.lon)) {
+      obs = { lat: fix.lat, lon: fix.lon };
+      simulated = fix.simulated !== false;
+    } else if (pred) {
+      const sigma = 2;
+      obs = {
+        lat: pred.lat + gauss() * sigma / 111320,
+        lon: pred.lon + gauss() * sigma /
+          (111320 * Math.cos(pred.lat * Math.PI / 180)),
+      };
+      simulated = true;
+    } else {
+      return { ok: false, error: 'no monument anchors the frame and no fix supplied — nothing plotted' };
+    }
+    r.casts += 1;
+    r.observations += 1;
+    if (pred) {
+      const residual = haversineM(pred, obs);
+      r.residualSqSum += residual * residual;
+      r.residuals.push(residual);
+      if (r.residuals.length > 512) r.residuals.splice(0, r.residuals.length - 512);
+    }
+    r.lastFix = { lat: obs.lat, lon: obs.lon, time: Date.now() };
+    r.simulated = simulated;
+    const m = monument();
+    r.insideDome = m ? haversineM(m, obs) <= m.radiusLR * metresPerLR() : null;
+    updateStats(r);
+    save(); drawAll(); renderPanel();
+    return { ok: true, ring: r, fix: obs, simulated,
+      predictedErrorM: r.predictedErrorM, locked: r.locked };
+  }
+  function castFamily(familyKey, castsEach) {
+    const rings = registry.filter(r => r.family === familyKey);
+    if (!rings.length) return { ok: false, error: 'unknown family ' + familyKey };
+    let last = null;
+    rings.forEach(r => {
+      const min = castsEach || 42;
+      for (let i = 0; i < min; i++) last = cast(r.id);
+      /* Keep casting (max 4x) until the lock actually converges —
+       * a noisy ring is not declared locked on schedule. */
+      for (let i = min; i < min * 4 && !r.locked; i++) last = cast(r.id);
+    });
+    logEvent('family-cast', rings[0].familyLabel + ': ' + rings.length +
+      ' rings × ' + (castsEach || 42) + ' casts [SIMULATED observations], ' +
+      rings.filter(r => r.locked).length + '/' + rings.length + ' locked');
+    return { ok: true, rings, locked: rings.filter(r => r.locked).length };
+  }
+  function clearCalibration() {
+    registry.forEach(r => {
+      r.casts = 0; r.observations = 0; r.residualSqSum = 0; r.residuals = [];
+      r.sigmaM = null; r.predictedErrorM = null; r.locked = false;
+      r.lastFix = null; r.simulated = null; r.insideDome = null;
+    });
+    save(); drawAll(); renderPanel();
+    logEvent('clear', 'Ring calibration cleared — registry and sigil addresses remain.');
+  }
+  function summary() {
+    const byFamily = {};
+    FAMILIES.forEach(f => {
+      const rings = registry.filter(r => r.family === f.key);
+      byFamily[f.key] = { label: f.label, total: rings.length,
+        locked: rings.filter(r => r.locked).length,
+        cast: rings.filter(r => r.casts > 0).length };
+    });
+    return { total: registry.length,
+      locked: registry.filter(r => r.locked).length,
+      cast: registry.filter(r => r.casts > 0).length, byFamily };
+  }
+  function exportRegistry() {
+    return { type: 'nco-software-rings', exported: new Date().toISOString(),
+      lockToleranceM: LOCK_TOL_M, summary: summary(),
+      rings: registry.map(r => ({ id: r.id, name: r.name, family: r.family,
+        sigil: r.sigil, lr: r.lr, casts: r.casts, locked: r.locked,
+        predictedErrorM: r.predictedErrorM, simulated: r.simulated,
+        lastFix: r.lastFix, insideDome: r.insideDome })) };
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function ensureLayer() {
+    if (typeof map === 'undefined' || !map || typeof L === 'undefined') return false;
+    if (!layer) layer = L.layerGroup().addTo(map);
+    return true;
+  }
+  function drawAll() {
+    if (!ensureLayer()) return;
+    registry.forEach(r => {
+      const show = r.lastFix && (r.casts > 0);
+      if (!show) {
+        if (markers[r.id]) { layer.removeLayer(markers[r.id]); delete markers[r.id]; }
+        return;
+      }
+      const html = '<div class="ring-marker' + (r.locked ? ' locked' : '') + '">' +
+        '<span class="ring-dot"></span><b>' + esc(r.name) + '</b><small>' +
+        (r.locked ? 'LOCKED' : 'calibrating') + ' • ' + r.casts + ' casts' +
+        (r.simulated ? ' • SIM' : ' • REAL') + '</small></div>';
+      if (!markers[r.id]) {
+        markers[r.id] = L.marker([r.lastFix.lat, r.lastFix.lon],
+          { interactive: false, zIndexOffset: 800,
+            icon: L.divIcon({ className: 'ring-div-icon', html,
+              iconSize: [220, 44], iconAnchor: [12, 22] }) }).addTo(layer);
+      } else {
+        markers[r.id].setLatLng([r.lastFix.lat, r.lastFix.lon]);
+        markers[r.id].setIcon(L.divIcon({ className: 'ring-div-icon', html,
+          iconSize: [220, 44], iconAnchor: [12, 22] }));
+      }
+    });
+  }
+  function renderPanel() {
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById('ringsPanel');
+    if (!el) return;
+    const s = summary();
+    const famRows = FAMILIES.map(f => {
+      const b = s.byFamily[f.key];
+      return '<div class="rings-fam"><b>' + esc(f.label) + '</b> — ' +
+        b.total + ' rings, ' + b.locked + ' locked</div>';
+    }).join('');
+    const tracked = registry.filter(r => r.casts > 0).slice(0, 24).map(r =>
+      '<div class="rings-row">' + (r.locked ? '🔒' : '◌') + ' <b>' + esc(r.name) +
+      '</b> <span class="rings-sigil">' + esc(r.sigil) + '</span><br>' +
+      r.casts + ' casts, predicted error ' +
+      (r.predictedErrorM == null ? '—' : r.predictedErrorM.toFixed(2) + ' m') +
+      (r.insideDome == null ? '' : r.insideDome ? ', inside dome' : ', outside dome') +
+      (r.simulated == null ? '' : r.simulated ? ' [SIM]' : ' [REAL]') + '</div>').join('');
+    const log = events.slice(-5).reverse().map(e =>
+      '<div class="rings-event">' + esc(e.text) + '</div>').join('');
+    el.innerHTML = '<b>Software rings registry</b> — ' + s.total + ' rings, ' +
+      s.locked + ' locked, ' + s.cast + ' calibrating' +
+      '<div class="rings-note">Sigil address per ring; repeated casts converge ' +
+      'as 1/√N, lock below ' + LOCK_TOL_M + ' m predicted error. Simulated ' +
+      'observations are labelled SIM; real fixes only from GPS/RuView/file.</div>' +
+      famRows + (tracked || '<div class="rings-note">No ring cast yet.</div>') +
+      (log ? '<div class="rings-log">' + log + '</div>' : '');
+  }
+  function buildUI() {
+    if (typeof document === 'undefined') return;
+    const ui = document.getElementById('ui');
+    if (!ui || document.getElementById('ringsPanel')) return;
+    const style = document.createElement('style');
+    style.textContent =
+      '.ring-div-icon{background:transparent;border:none}' +
+      '.ring-marker{position:relative;font-family:monospace;color:#fff}' +
+      '.ring-dot{position:absolute;left:0;top:14px;width:16px;height:16px;border:3px solid #c792ff;border-radius:50%;background:rgba(60,0,90,.85);box-shadow:0 0 12px #c792ff}' +
+      '.ring-marker.locked .ring-dot{border-color:#69f0ae;box-shadow:0 0 12px #69f0ae}' +
+      '.ring-marker b{position:absolute;left:24px;top:2px;background:rgba(30,0,50,.92);border:1px solid #c792ff;border-radius:6px;padding:3px 7px;font-size:12px;white-space:nowrap}' +
+      '.ring-marker small{position:absolute;left:24px;top:26px;background:rgba(0,0,0,.85);padding:1px 6px;font-size:11px;white-space:nowrap;color:#e6ccff}' +
+      '#ringsPanel{margin-top:8px;border:1px solid #c792ff;padding:7px;font-size:11px;line-height:1.45;max-height:340px;overflow:auto}' +
+      '#ringsPanel b{color:#e6ccff}.rings-note{color:#bffcff}.rings-fam{margin-top:3px}' +
+      '.rings-row{margin-top:4px}.rings-sigil{color:#9be7ff;font-size:10px;word-break:break-all}' +
+      '.rings-log{margin-top:6px;border-top:1px solid #555;padding-top:4px}.rings-event{color:#e6ccff}';
+    document.head.appendChild(style);
+    const wrap = document.createElement('div');
+    const options = registry.map(r =>
+      '<option value="' + r.id + '">' + esc(r.familyLabel) + ' — ' + esc(r.name) + '</option>').join('');
+    wrap.innerHTML =
+      '<label>Software ring <select id="ringSelect">' + options + '</select></label>' +
+      '<button type="button" id="ringCastBtn">Cast calibration (simulated observation)</button>' +
+      '<button type="button" id="ringDemoBtn">Demo: calibrate R1–R7 ×42 casts (simulated)</button>' +
+      '<button type="button" id="ringAllBtn">Demo: calibrate all rings ×42 casts (simulated)</button>' +
+      '<button type="button" id="ringClearBtn">Clear ring calibration</button>' +
+      '<div id="ringsPanel" aria-live="polite"></div>';
+    const anchor = document.getElementById('domePanel');
+    if (anchor && anchor.parentNode && anchor.parentNode.parentNode === ui) {
+      ui.insertBefore(wrap, anchor.parentNode.nextSibling);
+    } else ui.appendChild(wrap);
+    document.getElementById('ringCastBtn').addEventListener('click', () => {
+      const id = document.getElementById('ringSelect').value;
+      const r = cast(id);
+      if (!r.ok) logEvent('cast', r.error);
+    });
+    document.getElementById('ringDemoBtn').addEventListener('click', () => {
+      ensureMonument();
+      castFamily('master-full', 42);
+    });
+    document.getElementById('ringAllBtn').addEventListener('click', () => {
+      ensureMonument();
+      FAMILIES.forEach(f => castFamily(f.key, 42));
+    });
+    document.getElementById('ringClearBtn').addEventListener('click', clearCalibration);
+    renderPanel();
+    try {
+      if (new URLSearchParams(location.search).get('rings') === 'demo') {
+        ensureMonument();
+        castFamily('master-full', 42);
+      }
+    } catch (e) {}
+  }
+  function ensureMonument() {
+    if (monument()) return;
+    try {
+      if (typeof WorldmapDomes !== 'undefined' && typeof map !== 'undefined' && map) {
+        const c = map.getCenter();
+        WorldmapDomes.addMonument(c.lat, c.lng, { name: 'Monument 01', radiusLR: 4 });
+      }
+    } catch (e) {}
+  }
+  load();
+  if (typeof document !== 'undefined') { buildUI(); drawAll(); }
+  return {
+    registry, byId, families: FAMILIES, cast, castFamily, clearCalibration,
+    summary, exportRegistry, predictedFix, drawAll,
+    get events() { return events.slice(); },
+    LOCK_TOL_M,
+  };
+})();
+if (typeof window !== 'undefined') {
+  window.WorldmapRings = WorldmapRings;
+  if (window.__worldmap) window.__worldmap.rings = WorldmapRings;
+}
+/* NCO-RINGS-END */
+</script>
+
 </body>
 </html>
