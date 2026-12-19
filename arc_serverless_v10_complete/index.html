@@ -117,24 +117,6 @@ details summary{cursor:pointer;font-size:11px}
 <div id="continuumBlueprints" style="font-size:11px;margin-top:4px"></div>
 <div id="continuumTracks" style="font-size:11px;margin-top:4px"></div>
 </details>
-<details id="ruview">
-<summary>RuView-style sensing bridge</summary>
-<div style="font-size:11px">Presence / count, breathing &amp; heart rate, motion / fall / gesture,
-pose keypoints and RF room fingerprints, imported as JSON or fed by a host WebSocket/MQTT bridge.
-This browser captures no CSI by itself — real sensing needs upstream ESP32-class hardware
-(RuView / WiFi DensePose by rUv, MIT). Source-supplied values only: not medical, safety,
-identity, or verified live-pose data.</div>
-<label><input id="ruviewPrivacy" type="checkbox" style="width:auto" checked> Privacy mode (strip pose geometry &amp; RF embeddings)</label>
-<label>Events JSON file <input id="ruviewFile" type="file" accept=".json"></label>
-<label>Or paste events JSON <textarea id="ruviewPaste" rows="4" style="width:100%;background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace" placeholder='[{"type":"presence","room":"living-room","person_count":1}]'></textarea></label>
-<button onclick="ruviewImportPaste()">Import pasted events</button>
-<button onclick="ruviewSimulated()">Run SIMULATED demo feed (8 events)</button>
-<label>WebSocket feed URL (your bridge) <input id="ruviewWsUrl" type="text" placeholder="ws://localhost:9000/events"></label>
-<button onclick="ruviewConnectWs()">Connect WebSocket feed</button>
-<button onclick="ruviewExport()">Export smart-home JSON (HA / Matter-ready)</button>
-<div id="ruviewStatus" style="font-size:11px;margin-top:4px"></div>
-<div id="ruviewRooms" style="font-size:11px;margin-top:4px"></div>
-</details>
 </div>
 
 <div id="map"></div>
@@ -597,70 +579,8 @@ window.__worldmap = {
   tiles: typeof WorldmapTiles !== 'undefined' ? WorldmapTiles : null,
   fingerprint: typeof WorldmapFingerprint !== 'undefined' ? WorldmapFingerprint : null,
   continuum: typeof WorldmapContinuum !== 'undefined' ? WorldmapContinuum : null,
-  ruview: typeof WorldmapRuViewAdapter !== 'undefined' ? WorldmapRuViewAdapter : null,
-  ruviewState: ruviewState,
 };
 
-/* RuView-style sensing bridge panel: original adapter in
- * arc/ruview_adapter.js. Import/simulated/host-fed events only;
- * nothing here captures CSI or claims live sensing. */
-const ruviewState = WorldmapRuViewAdapter.createState({ privacyMode: true });
-let ruviewWs = null;
-function ruviewRender(result) {
-  const st = document.getElementById('ruviewStatus');
-  const rooms = document.getElementById('ruviewRooms');
-  if (st && result) st.textContent = 'Accepted ' + result.accepted + ', rejected ' + result.rejected.length +
-    (result.rejected.length ? ' (' + result.rejected.map((r) => '#' + r.index + ': ' + r.errors.join('; ')).join(' | ') + ')' : '') +
-    (ruviewState.privacyMode ? ' · privacy mode on' : '');
-  if (rooms) rooms.innerHTML = Object.values(ruviewState.rooms).map((r) =>
-    '<b>' + r.room + '</b>' + (r.simulated ? ' [SIMULATED]' : '') +
-    ' · present: ' + (r.present === null ? '—' : r.present) +
-    ' · people: ' + (r.personCount === null ? '—' : r.personCount) +
-    ' · breathing: ' + (r.breathingBpm === null ? '—' : r.breathingBpm + '/min') +
-    ' · heart: ' + (r.heartRateBpm === null ? '—' : r.heartRateBpm + ' bpm') +
-    ' · motion: ' + (r.motionLevel === null ? '—' : r.motionLevel) +
-    (r.fallDetected ? ' · FALL FLAG (source-supplied)' : '') +
-    (r.gesture ? ' · gesture: ' + r.gesture : '') +
-    (r.fingerprintRoom ? ' · RF room match: ' + r.fingerprintRoom + (r.fingerprintSimilarity === null ? '' : ' (' + r.fingerprintSimilarity + ')') : '')
-  ).join('<br>');
-}
-function ruviewIngest(input) {
-  ruviewState.privacyMode = document.getElementById('ruviewPrivacy').checked;
-  const result = WorldmapRuViewAdapter.ingest(ruviewState, input);
-  ruviewRender(result);
-  if (typeof bus !== 'undefined' && bus.emit) bus.emit('ruview:events', { result, state: ruviewState });
-  return result;
-}
-function ruviewImportPaste() { ruviewIngest(document.getElementById('ruviewPaste').value); }
-function ruviewSimulated() {
-  const feed = WorldmapRuViewAdapter.createSimulatedFeed(20261218);
-  const events = []; for (let i = 0; i < 8; i++) events.push(feed.next(Date.now() + i));
-  ruviewIngest(events);
-}
-function ruviewConnectWs() {
-  const url = document.getElementById('ruviewWsUrl').value.trim();
-  try {
-    if (ruviewWs) ruviewWs.close();
-    ruviewState.privacyMode = document.getElementById('ruviewPrivacy').checked;
-    ruviewWs = WorldmapRuViewAdapter.connectWebSocket(url, {
-      state: ruviewState,
-      onIngest: (r) => ruviewRender(r),
-      onOpen: () => { document.getElementById('ruviewStatus').textContent = 'WebSocket connected: ' + url; },
-      onError: () => { document.getElementById('ruviewStatus').textContent = 'WebSocket error: ' + url; },
-    });
-  } catch (e) { document.getElementById('ruviewStatus').textContent = 'WebSocket not connected: ' + e.message; }
-}
-function ruviewExport() {
-  const blob = new Blob([JSON.stringify(WorldmapRuViewAdapter.toSmartHomeExport(ruviewState), null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob); a.download = 'arc-smart-home-export.json'; a.click();
-  URL.revokeObjectURL(a.href);
-}
-document.getElementById('ruviewFile').addEventListener('change', (e) => {
-  const file = e.target.files && e.target.files[0];
-  if (file) file.text().then(ruviewIngest);
-});
-if (location.hash === '#ruview') document.getElementById('ruview').open = true;
 
 WorldmapSettings.postToParent({ type: 'worldmap:ready', settings: WorldmapSettings.get() });
 </script>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARC Spatial Signal Intelligence Engine</title>
-<meta name="description" content="Browser-first spatial signal intelligence: offline RF/Wi-Fi signal mapping, multilateration, Kalman smoothing, room inference, and a RuView-style presence/vitals ingest bridge. Prototype — simulated and imported data, no live RF capture in the browser.">
+<meta name="description" content="Browser-first spatial signal intelligence: offline RF/Wi-Fi signal mapping, multilateration, Kalman smoothing, room inference. Prototype — simulated and imported data, no live RF capture in the browser.">
 <style>
 :root{--bg:#05070d;--panel:#0b101d;--line:#1c2a44;--ink:#e8eefc;--dim:#93a4c4;--acc:#37e0a0;--acc2:#4db8ff;--warn:#ffcf5c}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(1100px 500px at 70% -10%,#12264a 0,var(--bg) 55%);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -34,7 +34,7 @@ footer{margin-top:26px;color:var(--dim);font-size:13px}
   <p class="lede">A browser-first engine that turns RF/Wi-Fi signal observations — simulated,
   imported, or GPS — into positions, rooms, zones and tracks on a map. The v10 engine below is
   the canonical build: fully offline by default, with least-squares multilateration, Kalman
-  smoothing, room inference and a RuView-style presence/vitals ingest bridge.</p>
+  smoothing, room inference.</p>
 
   <section class="grid">
     <article class="card hero">
@@ -48,19 +48,6 @@ footer{margin-top:26px;color:var(--dim);font-size:13px}
       <a class="btn" href="arc_serverless_v10_complete/index.html">Launch the v10 engine</a>
     </article>
 
-    <article class="card">
-      <span class="tag sim">Bridge · Import / Simulated</span>
-      <h2>RuView-Style Sensing Bridge</h2>
-      <p>Inside v10: an original adapter that accepts RuView-style presence, person-count,
-      breathing/heart-rate, motion/fall/gesture, pose-keypoint and RF-fingerprint events via
-      JSON import, with WebSocket and MQTT-bridge interfaces for a host-supplied feed. Privacy
-      mode strips pose geometry and RF embeddings. Exports Home-Assistant entities and
-      Matter-ready JSON.</p>
-      <ul><li>No CSI capture in the browser — that needs ESP32-class hardware upstream</li>
-      <li>Demo feed is simulated and labelled simulated</li>
-      <li>Not medical, safety, identity, or verified live-pose data</li></ul>
-      <a class="btn ghost" href="arc_serverless_v10_complete/index.html#ruview">Open the bridge panel</a>
-    </article>
 
     <article class="card">
       <span class="tag">Prototype · Online tiles</span>
@@ -84,13 +71,7 @@ footer{margin-top:26px;color:var(--dim);font-size:13px}
   <div class="note">
     <b>Honest boundaries.</b> Browsers cannot scan Wi-Fi or capture CSI, so nothing here captures
     live RF by itself: positions come from simulation, imported scans/files, device GPS, or a
-    feed you connect. Real RuView-style sensing (ESP32 CSI nodes, presence/vitals from channel
-    state) lives upstream in
-    <a href="https://github.com/ruvnet/RuView">RuView / WiFi DensePose by rUv (ruvnet)</a>,
-    MIT License, Copyright (c) 2024 rUv — this repo integrates with that event surface; it does
-    not vendor the upstream monorepo and is not branded as RuView or Cognitum.
-    See <a href="docs/ruview-gap-map.md">the gap map</a> for exactly what is integrated, what
-    needs hardware, and what is not claimed.
+    feed you connect.
   </div>
 
   <footer>MIT © Gary Doman · Launcher works offline from a local copy; the shared house-ad footer
