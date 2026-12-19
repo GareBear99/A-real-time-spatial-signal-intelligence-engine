@@ -849,6 +849,119 @@ class Bus{
 }
 const bus=new Bus()
 
+/* SPSC ring for the GPS/signal stream.
+ * Single producer: simulator tick, device GPS callback, and file
+ * imports only ever tryPush() — they never run the estimator or
+ * touch the map. Single consumer: drainSignalRing() is the only
+ * caller that pops and emits 'signal' into the engine handler.
+ * Bounded and preallocated: capacity is a power of two, slots are
+ * reused, head is consumer-owned, tail is producer-owned, and a
+ * full ring rejects the newest sample and counts the drop instead
+ * of growing memory or silently overwriting unconsumed data. */
+class SpscRing {
+  constructor(capacity = 1024) {
+    if (!Number.isInteger(capacity) || capacity < 2 || (capacity & (capacity - 1)) !== 0) {
+      throw new RangeError('SpscRing capacity must be a power of two >= 2');
+    }
+    this.capacity = capacity;
+    this.mask = capacity - 1;
+    this.slots = new Array(capacity);
+    this.head = 0; // consumer-owned
+    this.tail = 0; // producer-owned
+    this.enqueued = 0;
+    this.dequeued = 0;
+    this.dropped = 0;
+    this.highWater = 0;
+  }
+  get size() { return this.tail - this.head; }
+  get isEmpty() { return this.tail === this.head; }
+  get isFull() { return this.size === this.capacity; }
+  tryPush(item) {
+    if (this.isFull) { this.dropped += 1; return false; }
+    if (this.isEmpty && this.tail >= 1073741824) { this.head = 0; this.tail = 0; }
+    this.slots[this.tail & this.mask] = item;
+    this.tail += 1;
+    this.enqueued += 1;
+    if (this.size > this.highWater) this.highWater = this.size;
+    return true;
+  }
+  tryPop() {
+    if (this.isEmpty) return undefined;
+    const idx = this.head & this.mask;
+    const item = this.slots[idx];
+    this.slots[idx] = undefined;
+    this.head += 1;
+    this.dequeued += 1;
+    return item;
+  }
+  drain(limit, consume) {
+    let n = 0;
+    const max = Number.isInteger(limit) && limit > 0 ? limit : this.capacity;
+    while (n < max) {
+      const item = this.tryPop();
+      if (item === undefined) break;
+      consume(item);
+      n += 1;
+    }
+    return n;
+  }
+  stats() {
+    return {
+      capacity: this.capacity, size: this.size,
+      enqueued: this.enqueued, dequeued: this.dequeued,
+      dropped: this.dropped, highWater: this.highWater,
+    };
+  }
+}
+
+const signalRing = new SpscRing(1024);
+let signalConsumerScheduled = false;
+let signalConsumerRunning = false;
+let signalRenderPending = false;
+let signalRenderLast = null;
+
+/* Producer side. Returns true when the sample entered the ring. */
+function produceSignal(sig) {
+  const accepted = signalRing.tryPush(sig);
+  if (accepted) scheduleSignalConsumer();
+  return accepted;
+}
+
+function scheduleSignalConsumer() {
+  if (signalConsumerScheduled || signalConsumerRunning) return;
+  signalConsumerScheduled = true;
+  const run = () => { signalConsumerScheduled = false; drainSignalRing(256); };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 0);
+}
+
+/* Consumer side: the only path from the ring into the engine.
+ * At most `limit` samples per frame so a burst cannot freeze the
+ * map; rendering is coalesced to once per drain batch. */
+function drainSignalRing(limit) {
+  if (signalConsumerRunning) return 0;
+  signalConsumerRunning = true;
+  let n = 0;
+  try {
+    n = signalRing.drain(limit || 256, (sig) => bus.emit('signal', sig));
+  } finally {
+    signalConsumerRunning = false;
+    if (signalRenderPending) {
+      signalRenderPending = false;
+      const last = signalRenderLast;
+      signalRenderLast = null;
+      if (typeof updateMap === 'function') updateMap();
+      if (last && typeof drawRF === 'function') drawRF(last);
+    }
+    if (!signalRing.isEmpty) scheduleSignalConsumer();
+  }
+  return n;
+}
+window.SpscRing = SpscRing;
+window.signalRing = signalRing;
+window.produceSignal = produceSignal;
+window.drainSignalRing = drainSignalRing;
+
 </script>
 <script>
 
@@ -2245,14 +2358,13 @@ function simTick() {
       const rssi = pl
         ? pl.rssiFromDistanceMeters(d, noiseDb, profile.attenuation, simRng)
         : fallbackRssi(d, noiseDb, profile.attenuation, simRng);
-      bus.emit('signal', {
+      if (produceSignal({
         device: deviceId,
         sensorId: sensor.id,
         rssi,
         time: simStep,
         simulated: true,
-      });
-      emitted += 1;
+      })) emitted += 1;
     });
   });
   simStep += 1;
@@ -2551,6 +2663,7 @@ function handleSensorObservation(d, sig) {
 bus.on('signal', (sig) => {
   const d = getDevice(sig.device);
   d.signals.push(sig);
+  if (d.signals.length > 512) d.signals.splice(0, d.signals.length - 512);
 
   if (sig.sensorId) {
     handleSensorObservation(d, sig);
@@ -2567,8 +2680,13 @@ bus.on('signal', (sig) => {
     }
   }
 
-  if (typeof updateMap === 'function') updateMap();
-  if (typeof drawRF === 'function') drawRF(sig);
+  if (signalConsumerRunning) {
+    signalRenderPending = true;
+    signalRenderLast = sig;
+  } else {
+    if (typeof updateMap === 'function') updateMap();
+    if (typeof drawRF === 'function') drawRF(sig);
+  }
 });
 
 const WorldmapTriangulation = {
@@ -3026,6 +3144,8 @@ function updateMap() {
   document.getElementById("stats").innerText =
     "devices:" + Object.keys(graph.devices).length
     + (last ? " \u00b7 GPS " + last.lat.toFixed(3) + ", " + last.lon.toFixed(3) : " \u00b7 GPS Williams Lake")
+    + " \u00b7 SPSC " + signalRing.size + "/" + signalRing.capacity
+    + (signalRing.dropped ? " dropped " + signalRing.dropped : "")
     + roomText;
 }
 
@@ -4847,15 +4967,12 @@ function feedScans(deviceId, scans) {
   let fed = 0;
   scans.forEach((scan) => {
     if (!isValidScan(scan)) return;
-    if (typeof bus !== 'undefined' && bus && typeof bus.emit === 'function') {
-      bus.emit('signal', {
-        device: deviceId,
-        sensorId: scan.sensorId,
-        rssi: scan.rssi,
-        time: scan.time || null,
-      });
-      fed += 1;
-    }
+    if (produceSignal({
+      device: deviceId,
+      sensorId: scan.sensorId,
+      rssi: scan.rssi,
+      time: scan.time || null,
+    })) fed += 1;
   });
   return fed;
 }
@@ -5012,14 +5129,13 @@ const WorldmapGPS = {
     let fed = 0;
     fixes.forEach((fix) => {
       if (!fix || !Number.isFinite(fix.lat) || !Number.isFinite(fix.lon)) return;
-      bus.emit('signal', {
+      if (produceSignal({
         device: deviceId,
         rssi: -50,
         lat: fix.lat,
         lon: fix.lon,
         time: fix.time || null,
-      });
-      fed += 1;
+      })) fed += 1;
     });
     return fed;
   },
@@ -5634,6 +5750,9 @@ window.__worldmap = {
   get map() { return map; },
   get graph() { return graph; },
   bus: bus,
+  signalRing: signalRing,
+  produceSignal: produceSignal,
+  drainSignalRing: drainSignalRing,
   settings: WorldmapSettings,
   gps: WorldmapGPS,
   lab: typeof WorldmapLab !== 'undefined' ? WorldmapLab : null,
