@@ -719,6 +719,14 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #simBadge{display:none;color:#000;background:#ff0;font-weight:bold;padding:1px 5px;margin-top:4px}
 #simBadge.on{display:inline-block}
 .room-label{background:transparent;border:none;color:#6cf;font:11px monospace;text-shadow:0 0 3px #000}
+#mapTypes{position:absolute;top:10px;right:10px;background:rgba(17,17,17,.94);color:#0f0;padding:10px;font-family:monospace;z-index:1000;width:210px;border:1px solid #0f0;box-shadow:0 2px 12px rgba(0,0,0,.65)}
+#mapTypes b{display:block;margin-bottom:6px}
+#mapTypes button{text-align:left;background:#000;color:#0f0;border:1px solid #075807;padding:6px 8px;cursor:pointer;font-family:monospace}
+#mapTypes button:hover{border-color:#0f0}
+#mapTypes button.active{background:#063b06;color:#fff;border-color:#0f0;font-weight:bold}
+#mapTypes label{font-size:12px}
+#mapTypeNote{font-size:11px;min-height:14px;margin-top:6px;color:#bffcff}
+@media(max-width:760px){#mapTypes{width:168px}#ui{width:205px}}
 details{margin-top:8px}
 details summary{cursor:pointer;font-size:11px}
 </style>
@@ -760,6 +768,7 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <label>Map picture
 <select id="tileMode">
 <option value="grid">World map (built-in, offline)</option>
+<option value="gridonly">Coordinate grid only</option>
 <option value="mbtiles">Map file (.mbtiles)</option>
 <option value="local">Local tile folder</option>
 <option value="url">Web address</option>
@@ -798,6 +807,17 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <label><input id="showPaths" type="checkbox" style="width:auto"> Show paths</label>
 <button onclick="applyWorldmapSettingsFromUI()">Apply settings</button>
 </details>
+</div>
+
+<div id="mapTypes" aria-label="Map types">
+<b>Map types</b>
+<button type="button" data-map-type="grid" class="active" aria-pressed="true">Embedded world (offline)</button>
+<button type="button" data-map-type="gridonly" aria-pressed="false">Coordinate grid</button>
+<button type="button" data-map-type="mbtiles" aria-pressed="false">Map file (.mbtiles)</button>
+<button type="button" data-map-type="local" aria-pressed="false">Local tile folder</button>
+<button type="button" data-map-type="url" aria-pressed="false">Web tile address</button>
+<label><input id="gpsOverlayToggle" type="checkbox" checked style="width:auto"> GPS overlay</label>
+<div id="mapTypeNote">Embedded world map, no network needed.</div>
 </div>
 
 <div id="map"></div>
@@ -5008,7 +5028,7 @@ function sanitizeWorldmapSettings(raw) {
   if (isFiniteNumber(raw.centerLat) && raw.centerLat >= -90 && raw.centerLat <= 90) out.centerLat = raw.centerLat;
   if (isFiniteNumber(raw.centerLon) && raw.centerLon >= -180 && raw.centerLon <= 180) out.centerLon = raw.centerLon;
   if (isFiniteNumber(raw.zoom) && raw.zoom >= 0 && raw.zoom <= 19) out.zoom = Math.floor(raw.zoom);
-  if (raw.tileMode === 'grid' || raw.tileMode === 'local' || raw.tileMode === 'url' || raw.tileMode === 'mbtiles') out.tileMode = raw.tileMode;
+  if (raw.tileMode === 'grid' || raw.tileMode === 'gridonly' || raw.tileMode === 'local' || raw.tileMode === 'url' || raw.tileMode === 'mbtiles') out.tileMode = raw.tileMode;
   if (typeof raw.tilePath === 'string') out.tilePath = raw.tilePath.trim();
   if (typeof raw.tileUrlTemplate === 'string') out.tileUrlTemplate = raw.tileUrlTemplate.trim();
   if (typeof raw.mbtilesPath === 'string') out.mbtilesPath = raw.mbtilesPath.trim();
@@ -5177,6 +5197,7 @@ function syncWorldmapSettingsUI(settings) {
   set('centerLon', settings.centerLon);
   set('zoom', settings.zoom);
   set('tileMode', settings.tileMode);
+  if (typeof syncMapTypePanel === 'function') syncMapTypePanel(settings.tileMode);
   set('tilePath', settings.tilePath);
   set('tileUrlTemplate', settings.tileUrlTemplate);
   set('simulatorDevices', (settings.simulatorDevices || []).join(', '));
@@ -5340,8 +5361,52 @@ if (typeof map !== 'undefined' && map) {
 document.getElementById('gpsSource').addEventListener('change', (e) => {
   WorldmapSettings.set({ gpsSource: e.target.value });
 });
+var MAP_TYPE_NOTES = {
+  grid: 'Embedded world map, no network needed.',
+  gridonly: 'Coordinate grid only, no network needed.',
+  mbtiles: 'Pick a .mbtiles map file.',
+  local: 'Uses the tile folder path in More settings.',
+  url: 'Uses the tile web address in More settings.',
+};
+function syncMapTypePanel(mode) {
+  document.querySelectorAll('#mapTypes [data-map-type]').forEach((btn) => {
+    const active = btn.dataset.mapType === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  const note = document.getElementById('mapTypeNote');
+  if (note) note.textContent = (typeof MAP_TYPE_NOTES !== 'undefined' && MAP_TYPE_NOTES[mode]) || '';
+}
+function chooseMapType(mode) {
+  const patch = { tileMode: mode };
+  if (mode === 'local') patch.tilePath = document.getElementById('tilePath').value.trim();
+  if (mode === 'url') patch.tileUrlTemplate = document.getElementById('tileUrlTemplate').value.trim();
+  WorldmapSettings.set(patch);
+  document.getElementById('tileMode').value = mode;
+  syncMapTypePanel(mode);
+  if (mode === 'mbtiles') document.getElementById('mbtilesFile').click();
+  if ((mode === 'local' && !patch.tilePath) || (mode === 'url' && !patch.tileUrlTemplate)) {
+    const details = document.querySelector('#ui details');
+    if (details) details.open = true;
+    const input = document.getElementById(mode === 'local' ? 'tilePath' : 'tileUrlTemplate');
+    if (input) input.focus();
+    document.getElementById('mapTypeNote').textContent = mode === 'local'
+      ? 'Enter a tile folder path, then Apply settings.'
+      : 'Enter a tile web address, then Apply settings.';
+  }
+}
+document.querySelectorAll('#mapTypes [data-map-type]').forEach((btn) => {
+  btn.addEventListener('click', () => chooseMapType(btn.dataset.mapType));
+});
+document.getElementById('gpsOverlayToggle').addEventListener('change', (e) => {
+  if (!gpsLayer || typeof map === 'undefined' || !map) return;
+  if (e.target.checked) { if (!map.hasLayer(gpsLayer)) gpsLayer.addTo(map); renderGPSLayer(); }
+  else if (map.hasLayer(gpsLayer)) map.removeLayer(gpsLayer);
+});
+syncMapTypePanel(WorldmapSettings.get().tileMode || 'grid');
 document.getElementById('tileMode').addEventListener('change', (e) => {
   WorldmapSettings.set({ tileMode: e.target.value });
+  syncMapTypePanel(e.target.value);
 });
 document.getElementById('gpxFile').addEventListener('change', (e) => {
   const file = e.target.files && e.target.files[0];
