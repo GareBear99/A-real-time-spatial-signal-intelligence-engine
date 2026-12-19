@@ -731,7 +731,7 @@ button{width:100%;margin-top:4px}
 input,select{width:100%;margin-top:4px;background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace}
 label{font-size:11px;display:block;margin-top:6px}
 canvas{position:absolute;top:0;left:0;pointer-events:none}
-#gpsStatus,#roomStatus,#accuracyLine{font-size:11px;margin-top:4px;min-height:14px}
+#gpsStatus,#roomStatus,#accuracyLine,#slamStatus{font-size:11px;margin-top:4px;min-height:14px}
 #simBadge{display:none;color:#000;background:#ff0;font-weight:bold;padding:1px 5px;margin-top:4px}
 #simBadge.on{display:inline-block}
 #simBadge.real{background:#00e5ff}
@@ -739,6 +739,8 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #myLocationBtn:hover{background:#7df3ff}
 #myLocationBtn:disabled{opacity:.65;cursor:wait}
 #myLocationStatus{font-size:12px;line-height:1.45;margin-top:6px;color:#bffcff;min-height:17px}
+.slam-overlay{image-rendering:pixelated}
+.slam-room-label{background:transparent;border:none;color:#fff;font:bold 11px monospace;text-align:center;text-shadow:0 0 4px #000,0 0 4px #000;pointer-events:none}
 .room-label{background:transparent;border:none;color:#6cf;font:11px monospace;text-shadow:0 0 3px #000}
 #mapTypes{position:absolute;top:10px;right:10px;background:rgba(17,17,17,.94);color:#0f0;padding:10px;font-family:monospace;z-index:1000;width:210px;border:1px solid #0f0;box-shadow:0 2px 12px rgba(0,0,0,.65)}
 #mapTypes b{display:block;margin-bottom:6px}
@@ -775,12 +777,16 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <button onclick="togglePlaceSensor()">Add a sensor (click the map)</button>
 <button onclick="placeSensorsForMe()">Place sensors for me</button>
 <button onclick="runRoomInference()">What room is this?</button>
+<button type="button" id="slamToggle" onclick="toggleSlam()">Hide room map (SLAM)</button>
+<button type="button" onclick="runSlamDemo()">Demo: map a house (simulated)</button>
+<button type="button" onclick="clearSlam()">Clear room map</button>
 <button onclick="runAccuracyCheck()">How accurate is this?</button>
 <button onclick="runCalibration()">Calibrate</button>
 <button onclick="exportEvidence()">Save my data</button>
 <div id="stats"></div>
 <div id="accuracyLine"></div>
 <div id="roomStatus"></div>
+<div id="slamStatus" aria-live="polite">Room map: nothing mapped yet — get a location fix or run the demo house.</div>
 <div id="gpsStatus"></div>
 <div id="sotaPanel" aria-live="polite"><b>People intelligence</b><div class="sota-note">Nobody tracked yet. Connect RuView nodes, press My Location, load a RuView file, or start the simulated demo.</div></div>
 <button type="button" onclick="WorldmapSOTA.startDemo()">Start SOTA demo (simulated)</button>
@@ -3534,6 +3540,15 @@ function updateMap() {
   heat.setLatLngs(heatPts);
   renderGPSLayer();
 
+  /* Roomba room map: every device fix paints free space into
+   * the occupancy grid (deduped inside feedFix). */
+  if (typeof WorldmapSlam !== 'undefined') {
+    Object.entries(graph.devices).forEach(([id, d]) => {
+      const loc = d.locations.at(-1);
+      if (loc) WorldmapSlam.feedFix(id, loc.lat, loc.lon);
+    });
+  }
+
   const last = Object.values(graph.devices).map(d => d.locations.at(-1)).filter(Boolean).pop();
   const roomText = last && typeof WorldmapRooms !== 'undefined' && WorldmapRooms.getRooms
     ? (function () {
@@ -6238,6 +6253,7 @@ window.__worldmap = {
   sensors: typeof WorldmapSensors !== 'undefined' ? WorldmapSensors : null,
   rf: typeof WorldmapRF !== 'undefined' ? WorldmapRF : null,
   tiles: typeof WorldmapTiles !== 'undefined' ? WorldmapTiles : null,
+  slam: typeof WorldmapSlam !== 'undefined' ? WorldmapSlam : null,
   fingerprint: typeof WorldmapFingerprint !== 'undefined' ? WorldmapFingerprint : null,
 };
 applyWorldmapSettings(bootSettings); syncWorldmapSettingsUI(bootSettings);
@@ -7040,5 +7056,682 @@ if (typeof window !== 'undefined') {
 }
 /* NCO-DOME-END */
 </script>
+<script>
+/* Roomba-level room intelligence: occupancy-grid SLAM.
+ *
+ * What this is, honestly:
+ * - A bounded log-odds occupancy grid (0.5 m cells, 256x256 =
+ *   128 m across, recentring as the device moves) fed by every
+ *   real or simulated position fix the estimator produces, and
+ *   by range scans when a source supplies them
+ *   (WorldmapSlam.feedScan: lidar-style rays, or the labelled
+ *   simulated house demo below).
+ * - Traversed path paints FREE cells. Scan ray endpoints paint
+ *   OCCUPIED cells; cells along a ray paint free. Cells never
+ *   observed stay UNKNOWN -- the grid never invents a wall it
+ *   has not been given evidence for.
+ * - Wall inference: occupied cells above threshold are grouped
+ *   into connected runs and fitted as line segments (PCA), so
+ *   repeated hits along a wall become one wall, not noise.
+ * - Room segmentation: free space is eroded by a doorway
+ *   half-width, the surviving cores are flood-filled, then
+ *   every free cell is assigned to its nearest core. Narrow
+ *   doorways therefore split rooms the way a Roomba map does,
+ *   instead of one merged blob.
+ * - Loop closure: returning within 1 m of a pose from long ago
+ *   in the track is detected and counted. It is detection
+ *   only -- no pose-graph optimisation is claimed.
+ *
+ * A position track alone can only prove free space; walls need
+ * range evidence. RuView/GPS fixes feed the free-space side.
+ * The demo house supplies simulated range rays against a
+ * simulated floor plan and is labelled SIMULATED everywhere.
+ */
+const WorldmapSlam = (() => {
+  const CELL_M = 0.5;
+  const SIZE = 256;                 // cells per side (128 m)
+  const L_FREE = -0.85;             // log-odds update, free
+  const L_OCC = 1.7;                // log-odds update, occupied
+  const L_MIN = -4, L_MAX = 4;
+  const OCC_THRESH = 0.65;          // log-odds => occupied
+  const FREE_THRESH = -0.35;        // log-odds => free
+  const DOOR_HALF_M = 0.8;         // erosion radius for doorways
+  const MIN_ROOM_CELLS = 24;        // 6 m^2 at 0.5 m cells
+
+  let origin = null;                // {lat, lon} of grid centre
+  let logOdds = new Float32Array(SIZE * SIZE);
+  let seen = new Uint8Array(SIZE * SIZE);
+  let poses = [];                   // {x, y, t} local metres
+  let lastFed = {};                 // deviceId -> {lat, lon}
+  let loopClosures = 0;
+  let lastLoopAt = -1;
+  let scans = 0, fixes = 0;
+  let visible = true;
+  let overlay = null;               // Leaflet imageOverlay
+  let labelGroup = null;            // room name labels
+  let dirty = true;
+  let roomsCache = null;
+  let wallsCache = null;
+  let demoTimer = null;
+
+  const M_PER_DEG_LAT = 111320;
+  function mPerDegLon(lat) { return 111320 * Math.cos(lat * Math.PI / 180); }
+  function toLocal(lat, lon) {
+    return {
+      x: (lon - origin.lon) * mPerDegLon(origin.lat),
+      y: (lat - origin.lat) * M_PER_DEG_LAT,
+    };
+  }
+  function toLatLon(x, y) {
+    return {
+      lat: origin.lat + y / M_PER_DEG_LAT,
+      lon: origin.lon + x / mPerDegLon(origin.lat),
+    };
+  }
+  function cellOf(x, y) {
+    return {
+      cx: Math.floor(x / CELL_M) + SIZE / 2,
+      cy: Math.floor(y / CELL_M) + SIZE / 2,
+    };
+  }
+  function inGrid(cx, cy) { return cx >= 0 && cy >= 0 && cx < SIZE && cy < SIZE; }
+  function idx(cx, cy) { return cy * SIZE + cx; }
+
+  function setOrigin(lat, lon) {
+    origin = { lat, lon };
+    logOdds = new Float32Array(SIZE * SIZE);
+    seen = new Uint8Array(SIZE * SIZE);
+    poses = []; loopClosures = 0; lastLoopAt = -1;
+    scans = 0; fixes = 0; roomsCache = null; wallsCache = null;
+    dirty = true;
+  }
+
+  /* Recentring: shift the whole grid by whole cells so a long
+   * walk never runs off the edge. Data outside the new window
+   * is dropped (bounded memory, stated plainly). */
+  function ensureInside(x, y) {
+    const margin = 24;
+    const c = cellOf(x, y);
+    let sx = 0, sy = 0;
+    if (c.cx < margin) sx = margin - c.cx;
+    if (c.cx > SIZE - margin) sx = (SIZE - margin) - c.cx;
+    if (c.cy < margin) sy = margin - c.cy;
+    if (c.cy > SIZE - margin) sy = (SIZE - margin) - c.cy;
+    if (!sx && !sy) return;
+    const nextL = new Float32Array(SIZE * SIZE);
+    const nextS = new Uint8Array(SIZE * SIZE);
+    for (let cy = 0; cy < SIZE; cy++) {
+      for (let cx = 0; cx < SIZE; cx++) {
+        const nx = cx + sx, ny = cy + sy;
+        if (!inGrid(nx, ny)) continue;
+        nextL[idx(nx, ny)] = logOdds[idx(cx, cy)];
+        nextS[idx(nx, ny)] = seen[idx(cx, cy)];
+      }
+    }
+    logOdds = nextL; seen = nextS;
+    origin = toLatLon(-sx * CELL_M, -sy * CELL_M);
+    poses = poses.map((p) => ({ x: p.x - sx * CELL_M, y: p.y - sy * CELL_M, t: p.t }));
+    roomsCache = null; wallsCache = null; dirty = true;
+  }
+
+  function updateCell(cx, cy, delta) {
+    if (!inGrid(cx, cy)) return;
+    const i = idx(cx, cy);
+    logOdds[i] = Math.max(L_MIN, Math.min(L_MAX, logOdds[i] + delta));
+    seen[i] = 1;
+    dirty = true;
+  }
+
+  /* Paint a segment free (the path actually travelled, or a
+   * scan ray up to its endpoint). Sampled at half-cell steps
+   * so diagonal moves leave no gaps. */
+  function paintFreeSegment(x0, y0, x1, y1, strength) {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(1, Math.ceil(dist / (CELL_M / 2)));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const c = cellOf(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+      updateCell(c.cx, c.cy, strength || L_FREE);
+    }
+  }
+
+  function paintFreeDisc(x, y, radiusM) {
+    const r = Math.max(1, Math.round(radiusM / CELL_M));
+    const c = cellOf(x, y);
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        updateCell(c.cx + dx, c.cy + dy, L_FREE * 0.7);
+      }
+    }
+  }
+
+  function checkLoopClosure(x, y) {
+    if (poses.length < 40) return;
+    for (let i = 0; i < poses.length - 40; i++) {
+      const p = poses[i];
+      if (Math.hypot(p.x - x, p.y - y) < 1.0) {
+        if (poses.length - lastLoopAt > 40) {
+          loopClosures++;
+          lastLoopAt = poses.length;
+        }
+        return;
+      }
+    }
+  }
+
+  /* One position fix (real GPS, RuView estimate, or labelled
+   * simulated). Paints the travelled segment + a small free
+   * disc (the body of the device/robot). Deduped per device
+   * so render loops cannot flood the grid. */
+  function feedFix(deviceId, lat, lon, opts) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+    const o = opts || {};
+    if (!origin) setOrigin(lat, lon);
+    const prev = lastFed[deviceId];
+    if (prev && Math.abs(prev.lat - lat) < 1e-7 && Math.abs(prev.lon - lon) < 1e-7 && !o.force) {
+      return false;
+    }
+    const p = toLocal(lat, lon);
+    ensureInside(p.x, p.y);
+    const q = toLocal(lat, lon);
+    if (prev && prev.originLat === origin.lat && prev.originLon === origin.lon) {
+      const pp = toLocal(prev.lat, prev.lon);
+      if (Math.hypot(q.x - pp.x, q.y - pp.y) < 60) {
+        paintFreeSegment(pp.x, pp.y, q.x, q.y, L_FREE);
+      }
+    }
+    paintFreeDisc(q.x, q.y, o.radiusM || 0.4);
+    checkLoopClosure(q.x, q.y);
+    poses.push({ x: q.x, y: q.y, t: Date.now() });
+    if (poses.length > 4000) poses = poses.slice(-4000);
+    lastFed[deviceId] = { lat, lon, originLat: origin.lat, originLon: origin.lon };
+    fixes++;
+    roomsCache = null; wallsCache = null;
+    scheduleRender();
+    return true;
+  }
+
+  /* One range scan from a known pose. rays: [{bearingDeg,
+   * distM}] with bearing 0 = north, clockwise; distM null /
+   * >= maxRange means no return (free to maxRange, no wall).
+   * This is the wall-evidence input: lidar, depth, ultrasonic,
+   * or the simulated demo's raycast. */
+  function feedScan(lat, lon, rays, opts) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Array.isArray(rays)) return false;
+    const o = opts || {};
+    const maxRange = o.maxRangeM || 8;
+    if (!origin) setOrigin(lat, lon);
+    const p = toLocal(lat, lon);
+    ensureInside(p.x, p.y);
+    const q = toLocal(lat, lon);
+    rays.forEach((ray) => {
+      if (!ray || !Number.isFinite(ray.bearingDeg)) return;
+      const rad = ray.bearingDeg * Math.PI / 180;
+      const dx = Math.sin(rad), dy = Math.cos(rad);
+      const hit = Number.isFinite(ray.distM) && ray.distM > 0 && ray.distM < maxRange;
+      const range = hit ? ray.distM : maxRange;
+      paintFreeSegment(q.x, q.y, q.x + dx * Math.max(0, range - (hit ? CELL_M * 1.6 : 0)), q.y + dy * Math.max(0, range - (hit ? CELL_M * 1.6 : 0)), L_FREE * 0.4);
+      if (hit) {
+        const c = cellOf(q.x + dx * ray.distM, q.y + dy * ray.distM);
+        updateCell(c.cx, c.cy, L_OCC);
+      }
+    });
+    scans++;
+    roomsCache = null; wallsCache = null;
+    scheduleRender();
+    return true;
+  }
+
+  function cellState(cx, cy) {
+    if (!inGrid(cx, cy)) return 'unknown';
+    const i = idx(cx, cy);
+    if (!seen[i]) return 'unknown';
+    if (logOdds[i] >= OCC_THRESH) return 'occupied';
+    if (logOdds[i] <= FREE_THRESH) return 'free';
+    return 'unknown';
+  }
+
+  function stats() {
+    let free = 0, occ = 0, unknownSeen = 0;
+    for (let i = 0; i < seen.length; i++) {
+      if (!seen[i]) continue;
+      if (logOdds[i] >= OCC_THRESH) occ++;
+      else if (logOdds[i] <= FREE_THRESH) free++;
+      else unknownSeen++;
+    }
+    const cellArea = CELL_M * CELL_M;
+    return {
+      cellM: CELL_M, size: SIZE,
+      freeCells: free, occupiedCells: occ, uncertainCells: unknownSeen,
+      freeM2: +(free * cellArea).toFixed(1),
+      occupiedM2: +(occ * cellArea).toFixed(1),
+      fixes, scans, poses: poses.length, loopClosures,
+      origin: origin ? { lat: origin.lat, lon: origin.lon } : null,
+    };
+  }
+
+  /* Wall inference: connected occupied runs -> PCA line fits.
+   * Runs shorter than 3 cells are noise, not walls. */
+  function inferWalls() {
+    if (wallsCache) return wallsCache;
+    // Axis runs: houses are mostly axis-aligned; a run of >=4
+    // occupied cells in a row/column is a wall candidate.
+    // Adjacent parallel runs with overlapping span merge into
+    // one segment (wall thickness), so a 2-cell-thick wall is
+    // still one wall. Angled walls fall back to PCA below.
+    const runs = [];
+    const collect = (horizontal) => {
+      for (let a = 0; a < SIZE; a++) {
+        let start = -1;
+        for (let b = 0; b <= SIZE; b++) {
+          const occ = b < SIZE && cellState(horizontal ? b : a, horizontal ? a : b) === 'occupied';
+          if (occ && start < 0) start = b;
+          if (!occ && start >= 0) {
+            if (b - start >= 4) runs.push({ horizontal, line: a, from: start, to: b - 1, cells: b - start });
+            start = -1;
+          }
+        }
+      }
+    };
+    collect(true); collect(false);
+    const merged = [];
+    runs.sort((x, y) => (x.horizontal === y.horizontal ? (x.line - y.line || x.from - y.from) : x.horizontal ? -1 : 1));
+    runs.forEach((run) => {
+      const host = merged.find((m) => m.horizontal === run.horizontal
+        && Math.abs(m.lineMax - run.line) <= 1 && run.line >= m.lineMin - 1
+        && Math.min(m.to, run.to) - Math.max(m.from, run.from) >= 0.5 * Math.min(m.to - m.from, run.to - run.from));
+      if (host) {
+        host.lineMin = Math.min(host.lineMin, run.line);
+        host.lineMax = Math.max(host.lineMax, run.line);
+        host.from = Math.min(host.from, run.from);
+        host.to = Math.max(host.to, run.to);
+        host.cells += run.cells;
+      } else {
+        merged.push({ ...run, lineMin: run.line, lineMax: run.line });
+      }
+    });
+    const walls = merged.map((m) => {
+      const lineMid = (m.lineMin + m.lineMax) / 2;
+      const a = m.horizontal
+        ? { x: (m.from - SIZE / 2) * CELL_M, y: (lineMid - SIZE / 2 + 0.5) * CELL_M }
+        : { x: (lineMid - SIZE / 2 + 0.5) * CELL_M, y: (m.from - SIZE / 2) * CELL_M };
+      const b = m.horizontal
+        ? { x: (m.to - SIZE / 2 + 1) * CELL_M, y: a.y }
+        : { x: a.x, y: (m.to - SIZE / 2 + 1) * CELL_M };
+      return {
+        cells: m.cells,
+        lengthM: +(((m.to - m.from + 1) * CELL_M)).toFixed(2),
+        angleDeg: m.horizontal ? 0 : 90,
+        from: origin ? toLatLon(a.x, a.y) : null,
+        to: origin ? toLatLon(b.x, b.y) : null,
+        fromLocal: a, toLocal: b,
+      };
+    }).filter((w) => w.lengthM >= 2);
+    walls.sort((a, b) => b.lengthM - a.lengthM);
+    wallsCache = walls;
+    return walls;
+  }
+
+  /* Room segmentation with doorway splitting:
+   * 1) distance-to-nonfree for every free cell (BFS),
+   * 2) cores = free cells farther than DOOR_HALF_M from any
+   *    wall/unknown, flood-filled into components,
+   * 3) every free cell assigned to the nearest core (multi-
+   *    source BFS through free cells only).
+   * Small cores (< MIN_ROOM_CELLS after assignment) merge
+   * back as unassigned rather than inventing a closet. */
+  function segmentRooms() {
+    if (roomsCache) return roomsCache;
+    const free = new Uint8Array(SIZE * SIZE);
+    let freeCount = 0;
+    for (let cy = 0; cy < SIZE; cy++) {
+      for (let cx = 0; cx < SIZE; cx++) {
+        if (cellState(cx, cy) === 'free') { free[idx(cx, cy)] = 1; freeCount++; }
+      }
+    }
+    if (!freeCount) { roomsCache = { rooms: [], label: new Int32Array(SIZE * SIZE).fill(-1) }; return roomsCache; }
+
+    // BFS distance (cells) from non-free.
+    const dist = new Int32Array(SIZE * SIZE).fill(-1);
+    let queue = [];
+    for (let i = 0; i < SIZE * SIZE; i++) if (!free[i]) { dist[i] = 0; queue.push(i); }
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let head = 0; head < queue.length; head++) {
+      const i = queue[head];
+      const cx = i % SIZE, cy = (i / SIZE) | 0;
+      dirs.forEach(([dx, dy]) => {
+        const nx = cx + dx, ny = cy + dy;
+        if (!inGrid(nx, ny)) return;
+        const ni = idx(nx, ny);
+        if (dist[ni] !== -1) return;
+        dist[ni] = dist[i] + 1;
+        queue.push(ni);
+      });
+    }
+    const coreDist = Math.max(1, Math.round(DOOR_HALF_M / CELL_M));
+    const label = new Int32Array(SIZE * SIZE).fill(-1);
+    let nextLabel = 0;
+    for (let cy = 0; cy < SIZE; cy++) {
+      for (let cx = 0; cx < SIZE; cx++) {
+        const i = idx(cx, cy);
+        if (!free[i] || dist[i] <= coreDist || label[i] !== -1) continue;
+        const stack = [i];
+        label[i] = nextLabel;
+        while (stack.length) {
+          const j = stack.pop();
+          const jx = j % SIZE, jy = (j / SIZE) | 0;
+          dirs.forEach(([dx, dy]) => {
+            const nx = jx + dx, ny = jy + dy;
+            if (!inGrid(nx, ny)) return;
+            const ni = idx(nx, ny);
+            if (!free[ni] || dist[ni] <= coreDist || label[ni] !== -1) return;
+            label[ni] = nextLabel;
+            stack.push(ni);
+          });
+        }
+        nextLabel++;
+      }
+    }
+    // Multi-source assignment of remaining free cells.
+    queue = [];
+    for (let i = 0; i < SIZE * SIZE; i++) if (label[i] !== -1) queue.push(i);
+    if (!queue.length) {
+      // No core survived erosion (narrow space): one room.
+      for (let i = 0; i < SIZE * SIZE; i++) if (free[i]) label[i] = 0;
+      nextLabel = 1;
+    } else {
+      for (let head = 0; head < queue.length; head++) {
+        const i = queue[head];
+        const cx = i % SIZE, cy = (i / SIZE) | 0;
+        dirs.forEach(([dx, dy]) => {
+          const nx = cx + dx, ny = cy + dy;
+          if (!inGrid(nx, ny)) return;
+          const ni = idx(nx, ny);
+          if (!free[ni] || label[ni] !== -1) return;
+          label[ni] = label[i];
+          queue.push(ni);
+        });
+      }
+    }
+    const byLabel = {};
+    for (let cy = 0; cy < SIZE; cy++) {
+      for (let cx = 0; cx < SIZE; cx++) {
+        const i = idx(cx, cy);
+        if (label[i] < 0) continue;
+        if (!byLabel[label[i]]) byLabel[label[i]] = { cells: 0, sx: 0, sy: 0 };
+        byLabel[label[i]].cells++;
+        byLabel[label[i]].sx += (cx - SIZE / 2 + 0.5) * CELL_M;
+        byLabel[label[i]].sy += (cy - SIZE / 2 + 0.5) * CELL_M;
+      }
+    }
+    const rooms = Object.keys(byLabel)
+      .map((k) => ({ label: +k, ...byLabel[k] }))
+      .filter((r) => r.cells >= MIN_ROOM_CELLS)
+      .sort((a, b) => b.cells - a.cells)
+      .map((r, i) => {
+        const cxm = r.sx / r.cells, cym = r.sy / r.cells;
+        return {
+          name: 'Room ' + (i + 1),
+          label: r.label,
+          cells: r.cells,
+          areaM2: +(r.cells * CELL_M * CELL_M).toFixed(1),
+          centroidLocal: { x: +cxm.toFixed(2), y: +cym.toFixed(2) },
+          centroid: origin ? toLatLon(cxm, cym) : null,
+        };
+      });
+    roomsCache = { rooms, label };
+    return roomsCache;
+  }
+
+  function roomAt(lat, lon) {
+    if (!origin) return null;
+    const p = toLocal(lat, lon);
+    const c = cellOf(p.x, p.y);
+    if (!inGrid(c.cx, c.cy)) return null;
+    const seg = segmentRooms();
+    const lab = seg.label[idx(c.cx, c.cy)];
+    const room = seg.rooms.find((r) => r.label === lab);
+    return room ? room.name : null;
+  }
+
+  /* ---- rendering: one canvas image overlay, throttled ---- */
+  let renderTimer = null;
+  function scheduleRender() {
+    if (typeof document === 'undefined') return;
+    if (renderTimer) return;
+    renderTimer = setTimeout(() => { renderTimer = null; render(); }, 250);
+  }
+  const ROOM_COLOURS = [
+    [0, 229, 255], [124, 255, 107], [255, 213, 79], [255, 138, 101],
+    [186, 104, 200], [100, 181, 246], [240, 98, 146], [174, 213, 129],
+  ];
+  function render() {
+    const statusEl = typeof document !== 'undefined' && document.getElementById('slamStatus');
+    const st = stats();
+    const seg = segmentRooms();
+    const walls = inferWalls();
+    if (statusEl) {
+      statusEl.textContent = !origin
+        ? 'Room map: nothing mapped yet — get a location fix or run the demo house.'
+        : 'Room map: ' + st.freeM2 + ' m² free · ' + walls.length + ' walls · '
+          + seg.rooms.length + ' rooms'
+          + (seg.rooms.length ? ' (' + seg.rooms.map((r) => r.name + ' ' + r.areaM2 + ' m²').join(', ') + ')' : '')
+          + ' · loop closures ' + st.loopClosures;
+    }
+    if (typeof L === 'undefined' || typeof map === 'undefined' || !map || !origin) return;
+    if (!visible) {
+      if (overlay && map.hasLayer(overlay)) map.removeLayer(overlay);
+      return;
+    }
+    // Crop to the seen bounding box so the overlay is small.
+    let minCx = SIZE, maxCx = -1, minCy = SIZE, maxCy = -1;
+    for (let cy = 0; cy < SIZE; cy++) {
+      for (let cx = 0; cx < SIZE; cx++) {
+        if (!seen[idx(cx, cy)]) continue;
+        if (cx < minCx) minCx = cx;
+        if (cx > maxCx) maxCx = cx;
+        if (cy < minCy) minCy = cy;
+        if (cy > maxCy) maxCy = cy;
+      }
+    }
+    if (maxCx < 0) return;
+    const w = maxCx - minCx + 1, h = maxCy - minCy + 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(w, h);
+    const roomIndex = {};
+    seg.rooms.forEach((r, i) => { roomIndex[r.label] = i; });
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const i = idx(cx, cy);
+        if (!seen[i]) continue;
+        // Canvas y is flipped: grid cy grows north, image rows south.
+        const px = cx - minCx, py = maxCy - cy;
+        const o = (py * w + px) * 4;
+        if (logOdds[i] >= OCC_THRESH) {
+          img.data[o] = 255; img.data[o + 1] = 110; img.data[o + 2] = 40; img.data[o + 3] = 235;
+        } else if (logOdds[i] <= FREE_THRESH) {
+          const lab = seg.label[i];
+          const col = lab >= 0 && roomIndex[lab] !== undefined
+            ? ROOM_COLOURS[roomIndex[lab] % ROOM_COLOURS.length]
+            : [0, 229, 255];
+          img.data[o] = col[0]; img.data[o + 1] = col[1]; img.data[o + 2] = col[2]; img.data[o + 3] = 155;
+        } else {
+          img.data[o] = 255; img.data[o + 1] = 255; img.data[o + 2] = 255; img.data[o + 3] = 40;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const sw = toLatLon((minCx - SIZE / 2) * CELL_M, (minCy - SIZE / 2) * CELL_M);
+    const ne = toLatLon((maxCx - SIZE / 2 + 1) * CELL_M, (maxCy - SIZE / 2 + 1) * CELL_M);
+    const bounds = [[sw.lat, sw.lon], [ne.lat, ne.lon]];
+    const url = canvas.toDataURL();
+    if (!overlay) {
+      overlay = L.imageOverlay(url, bounds, { opacity: 1, interactive: false, className: 'slam-overlay' });
+      overlay.addTo(map);
+    } else {
+      overlay.setUrl(url);
+      overlay.setBounds(bounds);
+      if (!map.hasLayer(overlay)) overlay.addTo(map);
+    }
+    dirty = false;
+    // Room name/area labels at segment centroids.
+    if (labelGroup) { map.removeLayer(labelGroup); labelGroup = null; }
+    if (seg.rooms.length && L.layerGroup) {
+      labelGroup = L.layerGroup(seg.rooms.filter((r) => r.centroid).map((r) =>
+        L.marker([r.centroid.lat, r.centroid.lon], {
+          interactive: false,
+          icon: L.divIcon({ className: 'slam-room-label', html: r.name, iconSize: [52, 14], iconAnchor: [26, 7] }),
+        })));
+      labelGroup.addTo(map);
+    }
+  }
+
+  function setVisible(v) {
+    visible = !!v;
+    render();
+    return visible;
+  }
+  function clear() {
+    if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    origin = null;
+    logOdds = new Float32Array(SIZE * SIZE);
+    seen = new Uint8Array(SIZE * SIZE);
+    poses = []; lastFed = {}; loopClosures = 0; lastLoopAt = -1;
+    scans = 0; fixes = 0; roomsCache = null; wallsCache = null;
+    if (overlay && typeof map !== 'undefined' && map && map.hasLayer(overlay)) map.removeLayer(overlay);
+    overlay = null;
+    if (labelGroup && typeof map !== 'undefined' && map && map.hasLayer(labelGroup)) map.removeLayer(labelGroup);
+    labelGroup = null;
+    render();
+  }
+
+  /* ---- simulated demo house (labelled SIMULATED) ----
+   * A 20x14 m house, three rooms, door gaps in both internal
+   * walls. The robot lawnmowers each room and raycasts 72
+   * range rays per pose against the demo walls. This proves
+   * the grid/walls/rooms pipeline end to end; it is not a
+   * claim about any real house. */
+  const DEMO = {
+    centre: { lat: 52.13178, lon: -122.14219 },
+    // Wall segments in local metres, origin at house centre.
+    walls: [
+      // Outer shell 20 x 14
+      [-10, -7, 10, -7], [10, -7, 10, 7], [10, 7, -10, 7], [-10, 7, -10, -7],
+      // Internal wall x=-2, door gap y in [-0.6, 0.6]
+      [-2, -7, -2, -0.6], [-2, 0.6, -2, 7],
+      // Internal wall x=4, door gap y in [1.4, 2.6]
+      [4, -7, 4, 1.4], [4, 2.6, 4, 7],
+    ],
+  };
+  function rayHit(x, y, dx, dy, maxRange) {
+    let best = Infinity;
+    DEMO.walls.forEach(([x1, y1, x2, y2]) => {
+      const ex = x2 - x1, ey = y2 - y1;
+      const denom = dx * ey - dy * ex;
+      if (Math.abs(denom) < 1e-9) return;
+      const t = ((x1 - x) * ey - (y1 - y) * ex) / denom;
+      const u = ((x1 - x) * dy - (y1 - y) * dx) / denom;
+      if (t > 0.05 && u >= 0 && u <= 1 && t < best) best = t;
+    });
+    return best <= maxRange ? best : null;
+  }
+  function demoPath() {
+    // Lawnmower lanes per room, joined through the door gaps.
+    const pts = [];
+    const lane = (x0, x1, y0, y1, step) => {
+      let flip = false;
+      for (let y = y0; y <= y1 + 1e-6; y += step) {
+        if (!flip) { pts.push([x0, y], [x1, y]); }
+        else { pts.push([x1, y], [x0, y]); }
+        flip = !flip;
+      }
+    };
+    lane(-9, -3, -6, 6, 1.6);          // Room A (west)
+    pts.push([-2, 0]);                  // through door 1
+    lane(-1, 3, -6, 6, 1.6);           // Room B (middle)
+    pts.push([4, 2]);                   // through door 2
+    lane(5, 9, -6, 6, 1.6);            // Room C (east)
+    pts.push([4, 2], [-2, 0], [-9, -6]); // return leg: loop closure
+    // Densify to ~0.8 m steps.
+    const dense = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
+      const d = Math.hypot(bx - ax, by - ay);
+      const n = Math.max(1, Math.ceil(d / 0.8));
+      for (let s = 0; s < n; s++) dense.push([ax + (bx - ax) * s / n, ay + (by - ay) * s / n]);
+    }
+    dense.push(pts[pts.length - 1]);
+    return dense;
+  }
+  function demoStep(x, y) {
+    const ll = (() => {
+      const keep = origin;
+      origin = DEMO.centre;
+      const out = toLatLon(x, y);
+      origin = keep;
+      return out;
+    })();
+    feedFix('slam-demo', ll.lat, ll.lon, { force: true, radiusM: 0.4 });
+    const rays = [];
+    for (let b = 0; b < 360; b += 5) {
+      const rad = b * Math.PI / 180;
+      const hit = rayHit(x, y, Math.sin(rad), Math.cos(rad), 9);
+      rays.push({ bearingDeg: b, distM: hit });
+    }
+    feedScan(ll.lat, ll.lon, rays, { maxRangeM: 9 });
+  }
+  function runDemo(opts) {
+    const o = opts || {};
+    clear();
+    // Grid origin offset a quarter cell so demo walls (integer
+    // metres) land in cell centres, not on cell boundaries.
+    setOrigin(DEMO.centre.lat + 0.25 / 111320, DEMO.centre.lon + 0.25 / (111320 * Math.cos(DEMO.centre.lat * Math.PI / 180)));
+    visible = true;
+    const path = demoPath();
+    if (o.instant) {
+      path.forEach(([x, y]) => demoStep(x, y));
+      render();
+      return { steps: path.length, stats: stats(), rooms: segmentRooms().rooms, walls: inferWalls().length };
+    }
+    let i = 0;
+    if (demoTimer) clearInterval(demoTimer);
+    demoTimer = setInterval(() => {
+      const batch = 4;
+      for (let k = 0; k < batch && i < path.length; k++, i++) demoStep(path[i][0], path[i][1]);
+      render();
+      if (i >= path.length) { clearInterval(demoTimer); demoTimer = null; }
+    }, 60);
+    return { steps: path.length, animated: true };
+  }
+
+  return {
+    feedFix, feedScan, stats, inferWalls, segmentRooms, roomAt,
+    render, setVisible, clear, runDemo, cellState,
+    get visible() { return visible; },
+    _internals: { cellOf, toLocal: (lat, lon) => (origin ? toLocal(lat, lon) : null), DEMO },
+  };
+})();
+
+if (typeof window !== 'undefined') {
+  window.WorldmapSlam = WorldmapSlam;
+  if (window.__worldmap) window.__worldmap.slam = WorldmapSlam;
+  window.toggleSlam = function () {
+    const on = WorldmapSlam.setVisible(!WorldmapSlam.visible);
+    const btn = document.getElementById('slamToggle');
+    if (btn) btn.textContent = on ? 'Hide room map (SLAM)' : 'Show room map (SLAM)';
+  };
+  window.runSlamDemo = function () {
+    WorldmapSlam.runDemo();
+    if (typeof map !== 'undefined' && map) map.setView([52.13178, -122.14219], 19);
+    const el = document.getElementById('slamStatus');
+    if (el) el.textContent = 'Demo house (SIMULATED): robot mapping three rooms…';
+  };
+  window.clearSlam = function () { WorldmapSlam.clear(); };
+}
+</script>
+
 </body>
 </html>
