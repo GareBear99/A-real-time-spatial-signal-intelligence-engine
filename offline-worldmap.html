@@ -723,6 +723,11 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #gpsStatus,#roomStatus,#accuracyLine{font-size:11px;margin-top:4px;min-height:14px}
 #simBadge{display:none;color:#000;background:#ff0;font-weight:bold;padding:1px 5px;margin-top:4px}
 #simBadge.on{display:inline-block}
+#simBadge.real{background:#00e5ff}
+#myLocationBtn{width:100%;margin-top:8px;padding:12px 10px;background:#00e5ff;color:#001318;border:2px solid #fff;border-radius:8px;font-family:monospace;font-size:16px;font-weight:bold;cursor:pointer;box-shadow:0 2px 14px rgba(0,229,255,.55)}
+#myLocationBtn:hover{background:#7df3ff}
+#myLocationBtn:disabled{opacity:.65;cursor:wait}
+#myLocationStatus{font-size:12px;line-height:1.45;margin-top:6px;color:#bffcff;min-height:17px}
 .room-label{background:transparent;border:none;color:#6cf;font:11px monospace;text-shadow:0 0 3px #000}
 #mapTypes{position:absolute;top:10px;right:10px;background:rgba(17,17,17,.94);color:#0f0;padding:10px;font-family:monospace;z-index:1000;width:210px;border:1px solid #0f0;box-shadow:0 2px 12px rgba(0,0,0,.65)}
 #mapTypes b{display:block;margin-bottom:6px}
@@ -747,7 +752,9 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <body>
 
 <div id="ui">
-<b>ARC v10 Offline Worldmap</b> <span id="simBadge">SIMULATED</span><br>
+<b>ARC v10 Offline Worldmap</b> <span id="simBadge"></span><br>
+<button type="button" id="myLocationBtn" onclick="useMyLocation()">◎ My Location — real GPS</button>
+<div id="myLocationStatus" aria-live="polite">No location yet. Press My Location and allow location access — nothing is plotted until your device gives a real fix.</div>
 <button onclick="startSim()">Start demo signals</button>
 <button onclick="stopSim()">Stop</button>
 <button onclick="toggleSensors()">Show sensors</button>
@@ -2655,6 +2662,13 @@ function handleGpsFix(d, sig) {
     { type: 'kalman', innovationM: smoothed.innovationM },
   );
   pushLocation(d, smoothed.point, confidence, 'gps', evidence);
+  const loc = d.locations.at(-1);
+  if (loc) {
+    loc.accuracy = Number.isFinite(sig.accuracy) ? sig.accuracy : null;
+    loc.source = sig.source || null;
+    loc.simulated = sig.simulated === true;
+    loc.time = sig.time || null;
+  }
 }
 
 function handleSensorObservation(d, sig) {
@@ -3168,8 +3182,15 @@ function renderGPSLayer() {
   const fixes = Object.values(graph.devices)
     .map(d => ({ id: d.id, loc: d.locations.at(-1) }))
     .filter(x => x.loc);
-  const points = fixes.length ? fixes
-    : [{ id: 'gps', loc: { lat: 52.131, lon: -122.141 }, waiting: true }];
+  const points = fixes;
+  if (!points.length) {
+    Object.keys(gpsMarkers).forEach((id) => {
+      gpsLayer.removeLayer(gpsMarkers[id].circle);
+      gpsLayer.removeLayer(gpsMarkers[id].marker);
+      delete gpsMarkers[id];
+    });
+    return; // no real fix yet: plot nobody, anywhere
+  }
   const vrCentre = map.getCenter();
   const vrMode = (typeof currentTileMode !== 'undefined' && currentTileMode) || 'street';
   if (!VisionRunePositioning.bind(
@@ -3188,10 +3209,12 @@ function renderGPSLayer() {
     seen[pt.id] = true;
     const latlng = [pt.loc.lat, pt.loc.lon];
     const nearWilliamsLake = Math.abs(pt.loc.lat - 52.131) < 0.25 && Math.abs(pt.loc.lon + 122.141) < 0.35;
-    const title = pt.waiting ? 'GPS \u2022 Williams Lake'
-      : 'GPS \u2022 ' + (nearWilliamsLake && idx === 0 ? 'Williams Lake' : pt.id);
-    const sub = pt.waiting ? 'waiting for fix \u2022 52.131, -122.141'
-      : pt.id + ' \u2022 ' + pt.loc.lat.toFixed(3) + ', ' + pt.loc.lon.toFixed(3);
+    const isReal = pt.id === 'my-location' || pt.loc.source === 'geolocation' || pt.loc.simulated === false;
+    const title = isReal ? 'REAL GPS \u2022 My Location'
+      : 'GPS \u2022 ' + (nearWilliamsLake && idx === 0 ? 'Williams Lake (simulated)' : pt.id);
+    const sub = pt.loc.lat.toFixed(5) + ', ' + pt.loc.lon.toFixed(5)
+      + (Number.isFinite(pt.loc.accuracy) ? ' \u2022 \u00b1' + Math.round(pt.loc.accuracy) + ' m' : '')
+      + (isReal ? ' \u2022 REAL' : ' \u2022 SIMULATED');
     const labelTop = 34 + idx * 42;
     const html = '<div class="gps-wrap"><span class="gps-pulse"></span><span class="gps-dot"></span>'
       + '<span class="gps-label" style="top:' + labelTop + 'px">' + title
@@ -3199,14 +3222,14 @@ function renderGPSLayer() {
     let entry = gpsMarkers[pt.id];
     if (!entry) {
       entry = {
-        circle: L.circle(latlng, { radius: gpsAccuracyRadius(), color: '#00e5ff', weight: 2, fillColor: '#00e5ff', fillOpacity: 0.14, interactive: false }).addTo(gpsLayer),
+        circle: L.circle(latlng, { radius: Number.isFinite(pt.loc.accuracy) ? Math.max(pt.loc.accuracy, 5) : gpsAccuracyRadius(), color: '#00e5ff', weight: 2, fillColor: '#00e5ff', fillOpacity: 0.14, interactive: false }).addTo(gpsLayer),
         marker: L.marker(latlng, { interactive: false, zIndexOffset: 1000, icon: L.divIcon({ className: 'gps-div-icon', html, iconSize: [250, 110], iconAnchor: [16, 55] }) }).addTo(gpsLayer),
         html,
       };
       gpsMarkers[pt.id] = entry;
     } else {
       entry.circle.setLatLng(latlng);
-      entry.circle.setRadius(gpsAccuracyRadius());
+      entry.circle.setRadius(Number.isFinite(pt.loc.accuracy) ? Math.max(pt.loc.accuracy, 5) : gpsAccuracyRadius());
       entry.marker.setLatLng(latlng);
       if (entry.html !== html) {
         entry.marker.setIcon(L.divIcon({ className: 'gps-div-icon', html, iconSize: [250, 110], iconAnchor: [16, 55] }));
@@ -3320,7 +3343,7 @@ function updateMap() {
     : '';
   document.getElementById("stats").innerText =
     "devices:" + Object.keys(graph.devices).length
-    + (last ? " \u00b7 GPS " + last.lat.toFixed(3) + ", " + last.lon.toFixed(3) : " \u00b7 GPS Williams Lake")
+    + (last ? " \u00b7 GPS " + last.lat.toFixed(5) + ", " + last.lon.toFixed(5) : " \u00b7 no location fix yet")
     + " \u00b7 SPSC " + signalRing.size + "/" + signalRing.capacity
     + (signalRing.dropped ? " dropped " + signalRing.dropped : "")
     + roomText;
@@ -5311,6 +5334,9 @@ const WorldmapGPS = {
         rssi: -50,
         lat: fix.lat,
         lon: fix.lon,
+        accuracy: Number.isFinite(fix.accuracy) ? fix.accuracy : null,
+        source: fix.source || null,
+        simulated: fix.simulated === true,
         time: fix.time || null,
       })) fed += 1;
     });
@@ -5328,7 +5354,7 @@ const WorldmapGPS = {
     try {
       geolocationWatchId = navigator.geolocation.watchPosition(
         (pos) => {
-          if (onFix) onFix({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+          if (onFix) onFix({ lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy, source: 'geolocation', simulated: false, time: pos.timestamp || Date.now() });
         },
         (err) => {
           if (onError) onError(err && err.message ? err.message : 'Geolocation failed.');
@@ -5560,7 +5586,7 @@ window.addEventListener('message', (event) => {
  * pushes its own over postMessage once embedded), then map + RF.
  * Defaults work with zero configuration: grid map, no GPS
  * source, demo signals off. */
-const bootSettings = WorldmapSettings.load(); bootSettings.tileMode='street'; bootSettings.centerLat=52.131; bootSettings.centerLon=-122.141; bootSettings.zoom=16; bootSettings.gpsSource='simulator';
+const bootSettings = WorldmapSettings.load(); bootSettings.tileMode='street'; bootSettings.centerLat=52.131; bootSettings.centerLon=-122.141; bootSettings.zoom=16; bootSettings.gpsSource='none';
 initMap(bootSettings);
 initRF();
 applyEngineSettings(bootSettings);
@@ -5577,8 +5603,40 @@ function gpsStatus(text) {
 
 function setSimBadge(on) {
   const el = document.getElementById('simBadge');
-  if (el) { el.className = on ? 'on' : ''; el.textContent = 'SIMULATED'; }
+  if (el) { el.className = on ? 'on' : ''; el.textContent = on ? 'SIMULATED' : ''; }
 }
+function setRealBadge() {
+  const el = document.getElementById('simBadge');
+  if (el) { el.className = 'on real'; el.textContent = 'REAL GPS'; }
+}
+function myLocationStatus(text) {
+  const el = document.getElementById('myLocationStatus');
+  if (el) el.textContent = text;
+  gpsStatus(text);
+}
+function useMyLocation() {
+  const btn = document.getElementById('myLocationBtn');
+  if (!window.isSecureContext) {
+    myLocationStatus('My Location needs a secure page (https). Open the live https page and press My Location again.');
+    return;
+  }
+  if (!navigator.geolocation) {
+    myLocationStatus('This browser/device has no geolocation. No location was plotted.');
+    return;
+  }
+  // Real only: clear any simulated/demo device so nobody is spawned
+  // in Williams Lake (or anywhere) without a real fix.
+  stopSim();
+  if (typeof graph !== 'undefined' && graph) graph.devices = {};
+  if (typeof renderGPSLayer === 'function') renderGPSLayer();
+  setSimBadge(false);
+  if (btn) { btn.disabled = true; btn.textContent = '◎ Locating… allow location access'; }
+  myLocationStatus('Waiting for a real GPS fix from your device… allow location access if asked. Nothing is plotted until the fix arrives.');
+  const sel = document.getElementById('gpsSource');
+  if (sel) sel.value = 'geolocation';
+  WorldmapSettings.set({ gpsSource: 'geolocation' });
+}
+window.useMyLocation = useMyLocation;
 
 /* Engine globals the triangulation handler reads: which
  * estimator, whether the track is smoothed, and which
@@ -5616,10 +5674,23 @@ function applyWorldmapSettings(settings) {
     gpsStatus('Demo signals running: ' + devices.join(', ') + ' (simulated).');
   } else if (settings.gpsSource === 'geolocation') {
     const ok = WorldmapGPS.startGeolocation(
-      (fix) => WorldmapGPS.feedFixes('gps', [fix]),
-      (err) => gpsStatus('GPS unavailable: ' + err)
+      (fix) => {
+        WorldmapGPS.feedFixes('my-location', [fix]);
+        setRealBadge();
+        const btn = document.getElementById('myLocationBtn');
+        if (btn) { btn.disabled = false; btn.textContent = '◎ My Location — real GPS'; }
+        myLocationStatus('REAL GPS fix: ' + fix.lat.toFixed(5) + ', ' + fix.lon.toFixed(5)
+          + (Number.isFinite(fix.accuracy) ? ' (±' + Math.round(fix.accuracy) + ' m)' : '')
+          + '. Map centred on you; watching for updates.');
+        if (typeof map !== 'undefined' && map) map.setView([fix.lat, fix.lon], Math.max(map.getZoom(), 16));
+      },
+      (err) => {
+        const btn = document.getElementById('myLocationBtn');
+        if (btn) { btn.disabled = false; btn.textContent = '◎ My Location — real GPS'; }
+        myLocationStatus('No real GPS fix: ' + err + ' Nothing was plotted. Allow location access for this site, then press My Location again.');
+      }
     );
-    if (ok) gpsStatus('Device GPS: waiting for a fix…');
+    if (ok) myLocationStatus('Waiting for a real GPS fix from your device… allow location access if asked. Nothing is plotted until the fix arrives.');
   } else if (settings.gpsSource === 'ruview') {
     gpsStatus('RuView real triangulation: connect your ESP32/RuView server below, or load a RuView events file. Place >=3 sensors on the map with ids matching node_id first.');
   } else if (settings.gpsSource === 'gpx' || settings.gpsSource === 'nmea') {
