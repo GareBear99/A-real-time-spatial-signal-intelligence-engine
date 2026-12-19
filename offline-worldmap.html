@@ -7005,6 +7005,16 @@ const WorldmapDomes = (() => {
       });
     }
     renderPanel();
+    /* Explicit demo/deep link only: ?dome=monument or ?dome=summon
+     * places Monument 01 at map centre (and summons). Never default. */
+    try {
+      const q = new URLSearchParams(location.search).get('dome');
+      if ((q === 'monument' || q === 'summon') && typeof map !== 'undefined' && map) {
+        const c = map.getCenter();
+        if (!state.monuments.length) addMonument(c.lat, c.lng, { name: 'Monument 01', radiusLR: 4 });
+        if (q === 'summon') summon();
+      }
+    } catch (e) {}
   }
 
   load();
