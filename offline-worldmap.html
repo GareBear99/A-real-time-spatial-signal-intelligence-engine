@@ -731,6 +731,9 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #mapTypes button.active{background:#063b06;color:#fff;border-color:#0f0;font-weight:bold}
 #mapTypes label{font-size:12px}
 #mapTypeNote{font-size:11px;min-height:14px;margin-top:6px;color:#bffcff}
+#visionRune{margin-top:8px;padding:7px;border:1px solid #00e5ff;color:#bffcff;font-size:11px;line-height:1.45;word-break:break-all}
+#visionRune b{color:#fff;margin:0}
+#visionRune.fail{border-color:#f44;color:#ffb3b3}
 @media(max-width:760px){#mapTypes{width:168px}#ui{width:205px}}
 details{margin-top:8px}
 details summary{cursor:pointer;font-size:11px}
@@ -827,6 +830,7 @@ L.Icon.Default.mergeOptions({iconUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhE
 <button type="button" data-map-type="url" aria-pressed="false">Web tile address</button>
 <label><input id="gpsOverlayToggle" type="checkbox" checked style="width:auto"> GPS overlay</label>
 <div id="mapTypeNote">Original street map with houses and buildings (OpenStreetMap).</div>
+<div id="visionRune" aria-live="polite"><b>Vision Rune VR001 • HOLD</b><br>VR1|ORI=N|CENTER=1|COGS=1011001|CHORDS=03,26|EYE=56|CHK=PASS<br>binding centre + GPS + eye sector…</div>
 </div>
 
 <div id="map"></div>
@@ -2692,8 +2696,10 @@ function setWorldLayersVisible(visible) {
 
 /** Build the tile layer for the current settings. Returns
  *  null when the mode has no layer (never for 'grid'). */
+let currentTileMode = 'street';
 function buildTileLayer(settings) {
   const mode = (settings && settings.tileMode) || 'grid';
+  currentTileMode = mode;
   if (mode === 'mbtiles') {
     // A real offline tile pack (single .mbtiles file, opened
     // with vendored sql.js). No pack open yet -> the grid,
@@ -2747,8 +2753,101 @@ function setTileLayer(settings) {
   tileLayer = next;
   tileLayer.addTo(map);
   setWorldLayersVisible(!settings || !settings.tileMode || settings.tileMode === 'grid');
+  if (typeof renderGPSLayer === 'function') renderGPSLayer();
 }
 
+
+
+/* Vision Rune VR001 positioning binding.
+ * Canonical token binds the map centre, the single GPS fix, zoom,
+ * map type and the eye sector containing the fix (bearing from
+ * centre, 8 sectors; EYE=56 is the rune's eye-sector pair).
+ * Coordinates are quantized to 1e-6 degrees (~0.11 m) before
+ * hashing, so the same position always produces the same payload.
+ * SHA-256 via WebCrypto. FAIL-CLOSED: the GPS marker is drawn
+ * only for a payload whose hash has been computed and verified;
+ * invalid coordinates, a missing WebCrypto, or a hash mismatch
+ * hold the marker off the map entirely. This binds positioning
+ * deterministically; it does not improve raw GPS accuracy. */
+const VisionRunePositioning = (() => {
+  const TOKEN = 'VR1|ORI=N|CENTER=1|COGS=1011001|CHORDS=03,26|EYE=56|CHK=PASS';
+  let state = { status: 'HOLD', payload: '', hash: '', eyeSector: null };
+  const q = (v) => Number(v).toFixed(6);
+  function valid(lat, lon) {
+    return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+  }
+  function eyeSector(centre, gps) {
+    const dLat = gps.lat - centre.lat;
+    const dLon = (gps.lon - centre.lon) * Math.cos(centre.lat * Math.PI / 180);
+    if (Math.abs(dLat) < 0.0000005 && Math.abs(dLon) < 0.0000005) return 1; // CENTER=1
+    let bearing = Math.atan2(dLon, dLat) * 180 / Math.PI;
+    if (bearing < 0) bearing += 360;
+    return Math.floor(((bearing + 22.5) % 360) / 45); // 0=N … 7=NW
+  }
+  function payloadFor(centre, gps, zoom, mode) {
+    if (!centre || !gps || !valid(centre.lat, centre.lon) || !valid(gps.lat, gps.lon)) return null;
+    const eye = eyeSector(centre, gps);
+    return {
+      eyeSector: eye,
+      payload: TOKEN + '|CENTRE=' + q(centre.lat) + ',' + q(centre.lon)
+        + '|GPS=' + q(gps.lat) + ',' + q(gps.lon)
+        + '|ZOOM=' + Math.round(zoom) + '|MAP=' + String(mode || 'street')
+        + '|EYE_SECTOR=' + eye,
+    };
+  }
+  async function sha256(text) {
+    if (!window.crypto || !crypto.subtle || !crypto.subtle.digest) throw new Error('WebCrypto unavailable');
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function show() {
+    const el = document.getElementById('visionRune');
+    if (!el) return;
+    el.className = state.status === 'PASS' ? '' : 'fail';
+    el.innerHTML = '<b>Vision Rune VR001 • ' + state.status + '</b><br>' + TOKEN
+      + (state.payload ? '<br>' + state.payload.slice(TOKEN.length + 1) : '')
+      + (state.hash ? '<br>SHA-256 ' + state.hash.slice(0, 16) + '…' : '<br>marker held (fail-closed)');
+  }
+  /* Returns true only when this exact payload is already verified.
+   * Otherwise starts verification and calls onVerified once the
+   * hash lands, so the caller can redraw. */
+  function bind(centre, gps, zoom, mode, onVerified) {
+    const built = payloadFor(centre, gps, zoom, mode);
+    if (!built) {
+      state = { status: 'FAIL_CLOSED', payload: '', hash: '', eyeSector: null };
+      show();
+      return false;
+    }
+    if (state.status === 'PASS' && state.payload === built.payload && state.hash) return true;
+    if (state.payload !== built.payload) {
+      state = { status: 'HOLD', payload: built.payload, hash: '', eyeSector: built.eyeSector };
+      show();
+      sha256(built.payload).then(async (hash) => {
+        const check = await sha256(built.payload);
+        if (state.payload !== built.payload) return; // superseded
+        if (check !== hash) {
+          state = { status: 'FAIL_CLOSED', payload: built.payload, hash: '', eyeSector: built.eyeSector };
+        } else {
+          state = { status: 'PASS', payload: built.payload, hash, eyeSector: built.eyeSector };
+        }
+        show();
+        if (state.status === 'PASS' && onVerified) onVerified();
+      }).catch(() => {
+        if (state.payload === built.payload) {
+          state = { status: 'FAIL_CLOSED', payload: built.payload, hash: '', eyeSector: built.eyeSector };
+          show();
+        }
+      });
+    }
+    return false;
+  }
+  async function verify(payload, hash) {
+    if (!payload || !hash || payload.indexOf(TOKEN + '|') !== 0) return false;
+    try { return (await sha256(payload)) === hash; } catch (e) { return false; }
+  }
+  return { TOKEN, bind, verify, payloadFor, sha256, get state() { return Object.assign({}, state); } };
+})();
+window.VisionRunePositioning = VisionRunePositioning;
 
 /* Dedicated GPS layer. Every device's latest fix gets an accuracy
  * circle, a pulsing dot and a labeled GPS chip naming the place and
@@ -2771,6 +2870,19 @@ function renderGPSLayer() {
     .filter(x => x.loc);
   const points = fixes.length ? fixes
     : [{ id: 'gps', loc: { lat: 52.131, lon: -122.141 }, waiting: true }];
+  const vrCentre = map.getCenter();
+  const vrMode = (typeof currentTileMode !== 'undefined' && currentTileMode) || 'street';
+  if (!VisionRunePositioning.bind(
+    { lat: vrCentre.lat, lon: vrCentre.lng },
+    { lat: points[0].loc.lat, lon: points[0].loc.lon },
+    map.getZoom(), vrMode, renderGPSLayer)) {
+    Object.keys(gpsMarkers).forEach((id) => {
+      gpsLayer.removeLayer(gpsMarkers[id].circle);
+      gpsLayer.removeLayer(gpsMarkers[id].marker);
+      delete gpsMarkers[id];
+    });
+    return; // fail-closed: no verified binding, no GPS marker
+  }
   const seen = {};
   points.forEach((pt, idx) => {
     seen[pt.id] = true;
@@ -2831,7 +2943,7 @@ function initMap(settings) {
   window.addEventListener('resize', () => map.invalidateSize());
   heat = L.heatLayer([], { radius: 25 }).addTo(map);
   renderGPSLayer();
-  map.on('zoomend', renderGPSLayer);
+  map.on('zoomend moveend', renderGPSLayer);
 }
 
 function togglePath() { showPath = !showPath; }
