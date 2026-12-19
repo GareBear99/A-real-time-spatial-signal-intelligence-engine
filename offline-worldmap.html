@@ -706,7 +706,7 @@ html,body,#map{height:100%;margin:0;background:#07182b}
    overlapped on it, so the GPS position read as absent. */
 .gps-div-icon{background:transparent;border:none}
 .gps-wrap{position:relative;width:250px;height:110px;pointer-events:none;font-family:monospace}
-.gps-pulse{position:absolute;left:16px;top:55px;width:44px;height:44px;margin:-22px 0 0 -22px;border:3px solid #00e5ff;border-radius:50%;box-shadow:0 0 0 3px rgba(0,0,0,.55),0 0 18px #00e5ff;animation:gpsPulse 1.6s ease-out infinite}
+.gps-pulse{position:absolute;left:16px;top:55px;width:44px;height:44px;margin:-22px 0 0 -22px;border:3px solid #00e5ff;border-radius:50%;will-change:transform,opacity;animation:gpsPulse 1.6s ease-out infinite}
 .gps-dot{position:absolute;left:16px;top:55px;width:18px;height:18px;margin:-9px 0 0 -9px;background:#00e5ff;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 3px #003a44,0 0 16px #00e5ff}
 @keyframes gpsPulse{0%{transform:scale(.45);opacity:1}100%{transform:scale(1.25);opacity:.15}}
 .gps-label{position:absolute;left:42px;background:rgba(0,18,24,.92);color:#bffcff;border:2px solid #00e5ff;border-radius:6px;padding:5px 8px;font-size:13px;font-weight:bold;line-height:1.35;white-space:nowrap;box-shadow:0 2px 10px rgba(0,0,0,.7)}
@@ -739,7 +739,9 @@ canvas{position:absolute;top:0;left:0;pointer-events:none}
 #visionRune{margin-top:8px;padding:7px;border:1px solid #00e5ff;color:#bffcff;font-size:11px;line-height:1.45;word-break:break-all}
 #visionRune b{color:#fff;margin:0}
 #visionRune.fail{border-color:#f44;color:#ffb3b3}
-.blueprint-tiles{filter:invert(1) grayscale(1) brightness(1.15) contrast(1.1) sepia(1) hue-rotate(185deg) saturate(4.5)}
+.blueprint-tiles{filter:invert(1) grayscale(1) brightness(1.15) contrast(1.1) sepia(1) hue-rotate(185deg) saturate(4.5);will-change:transform}
+#ui,#mapTypes{contain:layout style}
+.leaflet-tile{will-change:transform}
 .leaflet-container.blueprint-bg{background:#0b3d91}
 @media(max-width:760px){#mapTypes{width:168px}#ui{width:205px}}
 details{margin-top:8px}
@@ -2977,17 +2979,20 @@ let placeLabelGroup = null;
 function buildWorldLayers() {
   const d = (typeof ARC_WORLD_DATA !== 'undefined') ? ARC_WORLD_DATA : null;
   if (!d || typeof L === 'undefined') return null;
-  const renderer = L.canvas({ padding: 0.5 });
+  const renderer = L.canvas({ padding: 0.1 });
   const group = L.layerGroup();
-  d.land.forEach((poly) => L.polygon(poly, { renderer, color: '#57c46a', weight: 1, fillColor: '#173d24', fillOpacity: 1, interactive: false }).addTo(group));
-  d.lakes.forEach((poly) => L.polygon(poly, { renderer, color: '#2e7fb8', weight: 0.6, fillColor: '#0d2f4d', fillOpacity: 1, interactive: false }).addTo(group));
-  d.rivers.forEach((line) => L.polyline(line, { renderer, color: 'rgba(80,170,230,0.65)', weight: 1, interactive: false }).addTo(group));
-  d.borders.forEach((line) => L.polyline(line, { renderer, color: 'rgba(230,230,180,0.55)', weight: 1, interactive: false }).addTo(group));
-  d.provinces.forEach((line) => L.polyline(line, { renderer, color: 'rgba(230,230,180,0.30)', weight: 0.7, interactive: false }).addTo(group));
+  // Per-geometry layers: Leaflet culls off-screen layers on pan,
+  // which measured faster than 5 merged layers redrawing all
+  // ~90k points per frame. Built lazily on first selection.
+  d.land.forEach((poly) => L.polygon(poly, { renderer, color: '#57c46a', weight: 1, fillColor: '#173d24', fillOpacity: 1, interactive: false, smoothFactor: 2 }).addTo(group));
+  d.lakes.forEach((poly) => L.polygon(poly, { renderer, color: '#2e7fb8', weight: 0.6, fillColor: '#0d2f4d', fillOpacity: 1, interactive: false, smoothFactor: 2 }).addTo(group));
+  d.rivers.forEach((line) => L.polyline(line, { renderer, color: 'rgba(80,170,230,0.65)', weight: 1, interactive: false, smoothFactor: 2 }).addTo(group));
+  d.borders.forEach((line) => L.polyline(line, { renderer, color: 'rgba(230,230,180,0.55)', weight: 1, interactive: false, smoothFactor: 2 }).addTo(group));
+  d.provinces.forEach((line) => L.polyline(line, { renderer, color: 'rgba(230,230,180,0.30)', weight: 0.7, interactive: false, smoothFactor: 2 }).addTo(group));
   return group;
 }
 function refreshPlaceLabels() {
-  if (!map || !placeLabelGroup || typeof ARC_WORLD_DATA === 'undefined') return;
+  if (!map || !placeLabelGroup || !map.hasLayer(placeLabelGroup) || typeof ARC_WORLD_DATA === 'undefined') return;
   placeLabelGroup.clearLayers();
   const zoom = map.getZoom();
   const maxRank = zoom < 3 ? 1 : zoom < 5 ? 3 : zoom < 7 ? 5 : zoom < 9 ? 7 : 8;
@@ -3002,9 +3007,16 @@ function refreshPlaceLabels() {
   }
 }
 function setWorldLayersVisible(visible) {
-  if (!map || !worldGroup) return;
-  if (visible) { if (!map.hasLayer(worldGroup)) worldGroup.addTo(map); if (!map.hasLayer(placeLabelGroup)) placeLabelGroup.addTo(map); refreshPlaceLabels(); }
-  else { if (map.hasLayer(worldGroup)) map.removeLayer(worldGroup); if (map.hasLayer(placeLabelGroup)) map.removeLayer(placeLabelGroup); }
+  if (!map) return;
+  if (visible) {
+    // Lazy: 5,416 world layers are built only when the embedded
+    // world is first chosen, never at boot (street is default).
+    if (!worldGroup) worldGroup = buildWorldLayers();
+    if (!placeLabelGroup) placeLabelGroup = L.layerGroup();
+    if (!worldGroup) return;
+    if (!map.hasLayer(worldGroup)) worldGroup.addTo(map); if (!map.hasLayer(placeLabelGroup)) placeLabelGroup.addTo(map); refreshPlaceLabels();
+  }
+  else { if (worldGroup && map.hasLayer(worldGroup)) map.removeLayer(worldGroup); if (placeLabelGroup && map.hasLayer(placeLabelGroup)) map.removeLayer(placeLabelGroup); }
 }
 
 /** Build the tile layer for the current settings. Returns
@@ -3027,15 +3039,45 @@ function buildTileLayer(settings) {
     return new GridTileLayer();
   }
   if (mode === 'street' || mode === 'blueprint') {
-    var layer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors', className: mode === 'blueprint' ? 'blueprint-tiles' : '' });
+    var layer = L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', { maxZoom: 19, keepBuffer: 4, updateWhenIdle: false, updateWhenZooming: false, attribution: '&copy; OpenStreetMap contributors', className: '' });
     layer.getTileUrl = function(coords) {
       var key = coords.z + '/' + coords.x + '/' + coords.y;
       return (typeof STREET_TILES !== 'undefined' && STREET_TILES[key]) || ('https://tile.openstreetmap.de/' + key + '.png');
     };
+    if (mode === 'blueprint') {
+      // Bake the blueprint look into each tile ONCE on load.
+      // A live CSS filter on every tile repaints the whole tile
+      // pane per pan/zoom frame (~20 fps); baked tiles composite
+      // like plain street tiles.
+      var cache = layer._blueprintCache = {};
+      layer.createTile = function(coords, done) {
+        var key = coords.z + '/' + coords.x + '/' + coords.y;
+        var tile = document.createElement('img');
+        tile.alt = ''; tile.decoding = 'async';
+        if (cache[key]) { tile.src = cache[key]; if (done) setTimeout(function(){ done(null, tile); }, 0); return tile; }
+        var src = layer.getTileUrl(coords);
+        var img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function() {
+          try {
+            var c = document.createElement('canvas'); c.width = c.height = 256;
+            var ctx = c.getContext('2d');
+            ctx.filter = 'invert(1) grayscale(1) brightness(1.15) contrast(1.1) sepia(1) hue-rotate(185deg) saturate(4.5)';
+            ctx.drawImage(img, 0, 0, 256, 256);
+            cache[key] = c.toDataURL('image/png');
+            tile.src = cache[key];
+          } catch (e) { tile.className += ' blueprint-tiles'; tile.src = src; }
+          if (done) done(null, tile);
+        };
+        img.onerror = function() { tile.src = src; if (done) done(null, tile); };
+        img.src = src;
+        return tile;
+      };
+    }
     return layer;
   }
   if (mode === 'satellite') {
-    var sat = L.tileLayer('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg', { maxZoom: 19, maxNativeZoom: 14, attribution: 'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016), CC BY 4.0' });
+    var sat = L.tileLayer('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg', { maxZoom: 19, maxNativeZoom: 14, keepBuffer: 4, updateWhenIdle: false, updateWhenZooming: false, attribution: 'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016), CC BY 4.0' });
     sat.getTileUrl = function(coords) {
       var key = coords.z + '/' + coords.x + '/' + coords.y;
       return (typeof SAT_TILES !== 'undefined' && SAT_TILES[key]) || ('https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/' + coords.z + '/' + coords.y + '/' + coords.x + '.jpg');
@@ -3048,12 +3090,12 @@ function buildTileLayer(settings) {
     const template = raw.indexOf('{z}') !== -1
       ? raw
       : raw.replace(/\/+$/, '') + '/{z}/{x}/{y}.png';
-    return L.tileLayer(template, { maxZoom: 19 });
+    return L.tileLayer(template, { maxZoom: 19, keepBuffer: 4, updateWhenIdle: false, updateWhenZooming: false });
   }
   if (mode === 'url') {
     const template = ((settings && settings.tileUrlTemplate) || '').trim();
     if (!template) return new GridTileLayer();
-    return L.tileLayer(template, { maxZoom: 19 });
+    return L.tileLayer(template, { maxZoom: 19, keepBuffer: 4, updateWhenIdle: false, updateWhenZooming: false });
   }
   return new GridTileLayer();
 }
@@ -3252,20 +3294,18 @@ function initMap(settings) {
   const lon = typeof s.centerLon === 'number' ? s.centerLon : -122.141;
   const zoom = typeof s.zoom === 'number' ? s.zoom : 15;
   showPath = s.showPaths !== false;
-  map = L.map('map', { worldCopyJump: true, attributionControl: true }).setView([lat, lon], zoom);
+  map = L.map('map', { worldCopyJump: true, attributionControl: true, preferCanvas: true, zoomAnimation: true, fadeAnimation: true, markerZoomAnimation: true, inertia: true, inertiaDeceleration: 2600, easeLinearity: 0.22 }).setView([lat, lon], zoom);
   map.attributionControl.setPrefix(false);
   map.attributionControl.addAttribution('World map: Natural Earth (public domain), built in — offline');
-  worldGroup = buildWorldLayers();
-  placeLabelGroup = L.layerGroup();
+  // worldGroup/placeLabelGroup stay null until embedded world chosen.
   tileLayer = buildTileLayer(s);
   tileLayer.addTo(map);
   if (map.getContainer) map.getContainer().classList.toggle('blueprint-bg', s.tileMode === 'blueprint');
   setWorldLayersVisible(!s.tileMode || s.tileMode === 'grid');
   map.on('moveend zoomend', refreshPlaceLabels);
-  setTimeout(() => { map.invalidateSize(); refreshPlaceLabels(); }, 50);
-  setTimeout(() => { map.invalidateSize(); refreshPlaceLabels(); }, 400);
+  requestAnimationFrame(() => map.invalidateSize());
   window.addEventListener('resize', () => map.invalidateSize());
-  heat = L.heatLayer([], { radius: 25 }).addTo(map);
+  heat = L.heatLayer([], { radius: 25 }); // added to map only when it has points
   renderGPSLayer();
   map.on('zoomend moveend', renderGPSLayer);
 }
@@ -3325,6 +3365,7 @@ function updateMap() {
     heatPts.push([loc.lat, loc.lon, 0.8]);
   });
 
+  if (heatPts.length && map && !map.hasLayer(heat)) heat.addTo(map);
   heat.setLatLngs(heatPts);
   renderGPSLayer();
 
